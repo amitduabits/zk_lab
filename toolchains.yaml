@@ -24,6 +24,16 @@ lean4:
   toolchain: "leanprover/lean4:v4.9.0"
   expect_version: "4.9.0"
   lean_commit: "8f9843a4a5fe"
+  # Known gap, deferred to 002-FINISH-9, recorded so it is not rediscovered.
+  # `lean_commit` and `elan_version` are written down and nothing reads them:
+  # gate.yml consumes LEAN_TOOLCHAIN and asserts expect_version, and neither of
+  # these two reaches the installer or any assertion. By the standard
+  # test_every_pinned_version_reaches_the_installer applies to the rest of this
+  # file, they are decoration. `lean --version` prints the commit, so it is
+  # assertable; elan's version is not currently pinned to its installer at all.
+  # Both are lower exposure than the EasyCrypt tag was, because elan resolves
+  # v4.9.0 to an immutable release artifact rather than to a mutable ref, which
+  # is why they wait until 002 is closed rather than being fixed here.
   # Written out as null rather than omitted, on the same principle as a
   # theorem's machine_checked list: an absent key is invisible in review.
   #
@@ -57,11 +67,26 @@ easycrypt:
   # every adapter reading, and every claim's pin still said r2026.07, and the
   # gate would go green against a toolchain nobody had exercised.
   #
-  # r2026.07 is annotated: the tag object is 5f617204a6d36c3b8396a5ff39884bac6037c7a5
-  # and peels to the commit below, which is why the clone prints "is not a
-  # commit!" before checking out a different sha. gate.yml compares this against
-  # `git rev-parse HEAD` in the checkout, on every run, before anything is built
-  # from it. Update it only alongside `rev`, and only after re-exercising.
+  # r2026.07 is annotated. `git ls-remote` reports the tag object as
+  # 5f617204a6d36c3b8396a5ff39884bac6037c7a5 and the commit it peels to,
+  # refs/tags/r2026.07^{}, as the sha below. The clone checks out the peeled
+  # commit and says so: `Note: switching to 'ad94f3f...'`.
+  #
+  # An earlier draft of this comment said the annotation "is why the clone prints
+  # `is not a commit!`". Not reproduced: on git 2.43.0, Ubuntu 24.04, the same
+  # `git clone --depth 1 --branch r2026.07` prints no such warning, stderr
+  # captured separately, twice. A warning in one runner's log is not a property
+  # of the command, and this file does not carry sentences that were not
+  # measured. If a runner does print it, quote it with the git version.
+  #
+  # gate.yml checks this two ways, because they answer different questions.
+  # `git rev-parse HEAD` in the checkout asks upstream whether the tag still
+  # points here, on every run, before anything is built from it. `opam show
+  # --field=source-hash` asks whether the easycrypt actually installed was built
+  # from it -- the only one of the two that is about a warm run's binary, which
+  # came from the cache and which the clone never touched.
+  #
+  # Update it only alongside `rev`, and only after re-exercising.
   rev_commit: "ad94f3fcbec39332c5c531f91ad64f8d4c7365fb"
   # EasyCrypt has no --version flag. `easycrypt config` reports `git-hash:`,
   # and that is the only version identifier the tool offers.

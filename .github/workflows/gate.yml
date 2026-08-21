@@ -192,8 +192,24 @@ jobs:
           # read identically against different source. And on a warm run the opam
           # cache supplies the binary and the guard's body never executes, so a
           # check placed inside it would pass silently for however long the cache
-          # survived. A tag that moves must fail the run it moves under. The cost
-          # is a shallow clone, a few seconds, on every proofs run.
+          # survived. A tag that moves must fail the run it moves under.
+          #
+          # Two costs, recorded here rather than rediscovered later.
+          #
+          # Every proofs run now needs github.com reachable and the tag present,
+          # where a warm run previously needed neither. If the tag is deleted or
+          # renamed upstream, `git clone --branch` dies with `fatal: Remote
+          # branch <rev> not found in upstream origin` and exit 128 BEFORE the
+          # checker runs, so the message that names the pin never prints. That is
+          # what the line below is for: print the pin first, and the 128 is still
+          # legible.
+          #
+          # And a moved ref reds a warm run whose cached binary is still the one
+          # that was exercised. That is a supply-chain alarm about upstream, not
+          # a statement about this run's toolchain. The step that speaks about
+          # this run is "Verify the installed EasyCrypt was built from that
+          # commit", below.
+          python -m zk_lab_core.toolchains --print-easycrypt-pin
           rm -rf "$RUNNER_TEMP/easycrypt"
           git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" "$RUNNER_TEMP/easycrypt"
           ec_commit=$(git -C "$RUNNER_TEMP/easycrypt" rev-parse HEAD)
@@ -209,6 +225,26 @@ jobs:
           fi
           easycrypt why3config
           echo "$HOME/.opam/ec/bin" >> "$GITHUB_PATH"
+
+      # The check above asks upstream: does the tag still resolve to the commit
+      # we recorded. This one asks the machine: was the easycrypt that is about
+      # to check the proofs built from it. On a warm run those are different
+      # questions -- the binary comes out of the opam cache and the clone never
+      # touched it -- and this is the one that is about this run.
+      #
+      # opam is the only thing here that knows. The binary does not: `easycrypt
+      # config` answers `git-hash: r2026.07`, the tag name, and a `strings` sweep
+      # of the 154 MB executable finds neither the commit nor the tag object.
+      #
+      # Measured: with the switch's sources/easycrypt checkout absent, or with
+      # its .git absent, `opam show --field=source-hash` prints nothing and exits
+      # 0. `[ "$(opam show ...)" = "$PIN" ]` would compare an empty string and
+      # pass, so the comparison is the package's, which refuses it.
+      - name: Verify the installed EasyCrypt was built from that commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m zk_lab_core.toolchains --check-installed-easycrypt-commit
 
       # Provisioning "succeeding" while leaving the wrong version behind is the
       # failure mode this step exists for. Nothing after it runs unless all

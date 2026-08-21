@@ -114,6 +114,33 @@ typo.
 `toolchains.yaml` holds the pinned versions CI provisions, in one place, so a
 version change is a corpus-wide event rather than a CI tweak.
 
+### EasyCrypt is pinned to a commit, and it costs something
+
+EasyCrypt is built from the git tag `r2026.07`. A tag is a mutable ref, and the
+build records only the tag name: `easycrypt config` answers `git-hash: r2026.07`
+because dune-build-info fills it from `git describe`, and a `strings` sweep of
+the executable finds neither the commit nor the tag object. So a moved tag would
+build different source while the adapter, every claim's `toolchain` pin and
+`proofs_report.json` all still read `r2026.07`.
+
+`rev_commit` records the commit the tag resolved to, and the proofs job checks it
+twice, because the two checks answer different questions. `git rev-parse HEAD` in
+a fresh clone asks *upstream* whether the tag still points there. `opam show
+--field=source-hash` asks *this machine* what the installed binary was built
+from, which on a warm run came out of the cache and which the clone never
+touched. Neither subsumes the other.
+
+Two costs, recorded because they are the price of the above and not defects:
+
+- Every proofs run now needs github.com reachable and the tag present, where a
+  warm run previously needed neither. A tag deleted or renamed upstream kills
+  `git clone --branch` with exit 128 *before* any checker runs, so the pin is
+  printed on the line before the clone; otherwise that failure names nothing.
+- A moved ref reds a warm run whose cached binary is still the one that was
+  exercised. That is a supply-chain alarm about upstream, not a statement about
+  that run's toolchain. The installed-commit check is the one that speaks about
+  the run.
+
 ### Every paper repository must set `ZK_REQUIRE_CLAIMS=1`
 
 Core sets it to `0`, and that is correct here: core holds no claims, so the

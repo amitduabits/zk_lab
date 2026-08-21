@@ -14,7 +14,11 @@ import pytest
 import yaml
 
 from zk_lab_core.schema import BACKENDS
-from zk_lab_core.toolchains import easycrypt_commit_problems
+from zk_lab_core.toolchains import (
+    OPAM_SWITCH,
+    easycrypt_commit_problems,
+    installed_easycrypt_commit,
+)
 from zk_lab_core.toolchains import main as toolchains_main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -208,9 +212,22 @@ def test_the_easycrypt_commit_is_checked_on_warm_runs_too(workflow_text):
     )
 
 
+def _invocation(workflow_text: str, needle: str) -> str:
+    """The one line that runs `needle`, named rather than raising StopIteration.
+
+    A bare next() here failed with `StopIteration` and no message when the
+    checker was gone, which is the one thing no test in this file is allowed to
+    do: a red build that does not say what is wrong sends the reader back to the
+    source to guess. Same rule that put refusal codes in the runner.
+    """
+    lines = [ln for ln in workflow_text.splitlines() if needle in ln]
+    assert lines, f"not in gate.yml: {needle}"
+    return lines[0]
+
+
 def test_a_moved_easycrypt_tag_fails_the_job(workflow_text):
     """The checker exits non-zero, and the step must let that fail the job."""
-    line = next(ln for ln in workflow_text.splitlines() if CHECKER in ln)
+    line = _invocation(workflow_text, CHECKER)
     for swallow in ("|| true", "|| :", "continue-on-error", "&& true"):
         assert swallow not in line, f"the commit check cannot fail the step: {line.strip()}"
     step = workflow_text[: _at(workflow_text, CHECKER)].rsplit("shell: bash", 1)[1]
@@ -232,6 +249,62 @@ def test_the_commit_check_is_code_with_tests_not_a_line_of_shell(workflow_text):
 def test_the_recorded_commit_is_not_duplicated_into_the_workflow(pins, workflow_text):
     """toolchains.yaml is the single source of the pins."""
     assert pins["easycrypt"]["rev_commit"] not in workflow_text
+
+
+# --------------------------------------------------------------------------
+# The clone check asks upstream. Something has to ask this machine.
+# --------------------------------------------------------------------------
+
+INSTALLED_CHECKER = "python -m zk_lab_core.toolchains --check-installed-easycrypt-commit"
+PIN_PRINT = "python -m zk_lab_core.toolchains --print-easycrypt-pin"
+
+
+def test_gate_verifies_the_installed_easycrypt_was_built_from_that_commit(workflow_text):
+    """Two different questions, and the clone answers only one of them.
+
+    `git rev-parse HEAD` in a fresh clone asks upstream whether the tag still
+    points at the recorded commit. It says nothing about the binary that is going
+    to check the proofs, which on a warm run comes out of the opam cache and
+    which the clone never touched. Only opam knows what that was built from.
+    """
+    checked = _at(workflow_text, INSTALLED_CHECKER)
+    installed = _at(workflow_text, "opam install -y easycrypt")
+    assert checked > installed, (
+        "the installed-commit check runs before the install, so on a cold run "
+        f"there is nothing installed for it to be about (check={checked} "
+        f"install={installed})"
+    )
+
+
+def test_the_installed_check_reads_the_switch_the_workflow_creates(workflow_text):
+    """`opam show` without a switch answers about whichever switch happens to be
+    current, which in a fresh workflow step is not necessarily this one."""
+    assert f"opam switch create {OPAM_SWITCH}" in workflow_text, (
+        f"the checker asks opam about switch {OPAM_SWITCH!r} and the workflow "
+        "creates a differently named one, so it would answer about neither"
+    )
+
+
+def test_a_wrong_installed_commit_fails_the_job(workflow_text):
+    line = _invocation(workflow_text, INSTALLED_CHECKER)
+    for swallow in ("|| true", "|| :", "continue-on-error", "&& true"):
+        assert swallow not in line, (
+            f"the installed-commit check cannot fail the step: {line.strip()}"
+        )
+    step = workflow_text[: _at(workflow_text, INSTALLED_CHECKER)].rsplit("shell: bash", 1)[1]
+    assert "set -euo pipefail" in step, "the step does not abort on a failing command"
+
+
+def test_the_pin_is_printed_before_the_clone(workflow_text):
+    """A deleted or renamed tag kills `git clone --branch` with exit 128 before
+    any checker runs -- measured: `fatal: Remote branch <rev> not found in
+    upstream origin`. The only way that log names the pin is to print it first."""
+    printed = _at(workflow_text, PIN_PRINT)
+    cloned = _at(workflow_text, 'git clone --depth 1 --branch "${EC_REV}"')
+    assert printed < cloned, (
+        f"the pin is printed after the clone, so a clone that dies names nothing "
+        f"(print={printed} clone={cloned})"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -283,6 +356,123 @@ def test_the_checker_exits_zero_on_the_recorded_commit(capsys):
     )
     assert code == 0
     assert "::error::" not in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# Asking opam what it built
+# --------------------------------------------------------------------------
+
+
+def _opam_says(answer: str):
+    """A stubbed runner, so these run on a machine with no opam at all."""
+
+    def run(command):
+        assert command[0] == "opam", command
+        return answer
+
+    return run
+
+
+def test_the_installed_commit_is_read_from_opam():
+    assert installed_easycrypt_commit(_opam_says(f"{GOOD}\n")) == GOOD
+
+
+def test_an_opam_that_cannot_answer_yields_an_empty_string_not_an_exception():
+    """Measured against the real thing: with the switch's sources/easycrypt
+    checkout gone, or with its .git gone, `opam show --field=source-hash` prints
+    nothing and exits 0. That empty answer has to reach the checker, which
+    refuses it -- swallowing it here is the fail-open this whole check exists to
+    avoid."""
+    assert installed_easycrypt_commit(_opam_says("\n")) == ""
+
+
+def test_the_installed_check_passes_on_the_recorded_commit(capsys):
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-installed-easycrypt-commit"],
+        run=_opam_says(GOOD),
+    )
+    assert code == 0
+    assert "::error::" not in capsys.readouterr().out
+
+
+def test_a_cache_holding_a_different_build_fails(capsys):
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-installed-easycrypt-commit"],
+        run=_opam_says("b" * 40),
+    )
+    assert code != 0
+    out = capsys.readouterr().out
+    assert "::error::" in out
+    assert "came from the cache" in out, (
+        "a mismatch here is the cache holding different source, not a moved tag; "
+        "naming the wrong cause sends the reader upstream for a local problem"
+    )
+
+
+def test_an_opam_that_cannot_answer_fails_the_check(capsys):
+    """`[ "$(opam show ...)" = "$PIN" ]` would compare an empty string and pass."""
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-installed-easycrypt-commit"],
+        run=_opam_says(""),
+    )
+    assert code != 0
+    assert "::error::" in capsys.readouterr().out
+
+
+def test_the_two_checks_report_success_differently(capsys):
+    """The log is where a reader finds out which question was answered.
+
+    Both checks pass with the same commit in them, so a shared success line
+    would print `easycrypt r2026.07 = ad94f3f...` twice and say nothing about
+    which one ran -- in a workflow whose entire point is that the two are not
+    the same check.
+    """
+    toolchains_main(["--toolchains", str(TOOLCHAINS), "--check-easycrypt-commit", GOOD])
+    upstream = capsys.readouterr().out
+    toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-installed-easycrypt-commit"],
+        run=_opam_says(GOOD),
+    )
+    local = capsys.readouterr().out
+    assert upstream != local, f"both checks report success identically: {upstream.strip()!r}"
+    assert "clone" in upstream and "opam" in local
+
+
+def test_the_two_checks_name_different_causes():
+    """The same shape rule, deliberately different mismatch messages."""
+    from zk_lab_core.toolchains import CHECKOUT, INSTALLED
+
+    upstream = easycrypt_commit_problems("b" * 40, GOOD, origin=CHECKOUT)[0]
+    local = easycrypt_commit_problems("b" * 40, GOOD, origin=INSTALLED)[0]
+    assert "tag has moved" in upstream
+    assert "tag has moved" not in local
+
+
+def test_the_pin_print_names_what_a_dead_clone_would_not(pins, capsys):
+    code = toolchains_main(["--toolchains", str(TOOLCHAINS), "--print-easycrypt-pin"])
+    assert code == 0
+    out = capsys.readouterr().out
+    for value in (pins["easycrypt"]["git"], pins["easycrypt"]["rev"],
+                  pins["easycrypt"]["rev_commit"]):
+        assert value in out, f"the printed pin does not name {value!r}"
+
+
+def test_the_pin_print_refuses_an_unusable_recorded_commit(tmp_path, capsys):
+    """Printing a blank pin as though it named something is worse than silence."""
+    blanked = yaml.safe_load(TOOLCHAINS.read_text(encoding="utf-8"))
+    blanked["easycrypt"]["rev_commit"] = ""
+    path = tmp_path / "toolchains.yaml"
+    path.write_text(yaml.safe_dump(blanked), encoding="utf-8")
+    assert toolchains_main(["--toolchains", str(path), "--print-easycrypt-pin"]) != 0
+    assert "::error::" in capsys.readouterr().out
+
+
+def test_the_cli_refuses_to_run_with_no_mode():
+    """A step that looks like a check and exits zero having checked nothing is
+    the failure this repository is about."""
+    with pytest.raises(SystemExit) as exit_info:
+        toolchains_main(["--toolchains", str(TOOLCHAINS)])
+    assert exit_info.value.code != 0
 
 
 # --------------------------------------------------------------------------

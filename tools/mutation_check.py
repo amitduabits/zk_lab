@@ -277,6 +277,50 @@ MUTATIONS: tuple[Mutation, ...] = (
              "",
              tests_override="tests/test_toolchains_file.py",
              path=".github/workflows/gate.yml"),
+    # --- what opam built, as opposed to what upstream now says ---
+    Mutation("installed easycrypt commit never checked", "toolchains.py",
+             "    if args.check_installed_easycrypt_commit:", "    if False:"),
+    Mutation("opam answering nothing treated as nothing wrong", "toolchains.py",
+             "        problems += easycrypt_commit_problems(observed, recorded, "
+             "origin=INSTALLED)",
+             "        problems += (easycrypt_commit_problems(observed, recorded, "
+             "origin=INSTALLED)\n"
+             "                     if observed else [])"),
+    # The fail-open path itself: opam prints nothing and exits 0 when the
+    # switch's sources checkout is gone. If that empty answer never reaches the
+    # checker, nothing downstream can refuse it.
+    Mutation("installed commit never actually read from opam", "toolchains.py",
+             "    return run(OPAM_SHOW_SOURCE_HASH).strip()", '    return ""'),
+    Mutation("installed check asks about a switch the workflow does not create",
+             "toolchains.py", 'OPAM_SWITCH = "ec"', 'OPAM_SWITCH = "default"'),
+    Mutation("the two checks report success indistinguishably", "toolchains.py",
+             '    INSTALLED: "opam, so this is the build that will check the proofs",',
+             '    INSTALLED: "the clone, so the tag still resolves here upstream",'),
+    Mutation("installed commit check removed from the workflow", "gate.yml",
+             "          python -m zk_lab_core.toolchains "
+             "--check-installed-easycrypt-commit\n",
+             "",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    Mutation("installed commit check allowed to fail the step harmlessly", "gate.yml",
+             "python -m zk_lab_core.toolchains --check-installed-easycrypt-commit",
+             "python -m zk_lab_core.toolchains --check-installed-easycrypt-commit || true",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    # Moved earlier rather than deleted: on a cold run nothing is installed yet,
+    # so opam answers nothing and the check reds a correct build.
+    Mutation("installed commit checked before anything is installed", "gate.yml",
+             '          opam install -y "why3.${WHY3_VERSION}" "alt-ergo.${ALT_ERGO_VERSION}"\n',
+             '          opam install -y "why3.${WHY3_VERSION}" "alt-ergo.${ALT_ERGO_VERSION}"\n'
+             "          python -m zk_lab_core.toolchains "
+             "--check-installed-easycrypt-commit\n",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    Mutation("pin no longer printed before the clone", "gate.yml",
+             "          python -m zk_lab_core.toolchains --print-easycrypt-pin\n",
+             "",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
 )
 
 
