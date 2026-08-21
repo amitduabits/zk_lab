@@ -28,7 +28,7 @@ env:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -66,7 +66,7 @@ jobs:
           fi
 
       - name: pytest
-        run: pytest -q -m 'not toolchain'
+        run: pytest -v -m 'not toolchain'
 
       - name: validate_claims
         shell: bash
@@ -88,7 +88,7 @@ jobs:
           zk-validate-claims --root . "${files[@]}"
 
   proofs:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
 
     steps:
@@ -126,20 +126,32 @@ jobs:
           print(f"EC_EXPECT={pins['easycrypt']['expect_version']}")
           print(f"OCAML_VERSION={pins['easycrypt']['ocaml']}")
           print(f"WHY3_VERSION={pins['easycrypt']['why3']}")
+          print(f"ALT_ERGO_VERSION={pins['easycrypt']['alt_ergo']}")
           print("EC_SOLVERS=" + ",".join(pins["easycrypt"]["solvers"]))
           PY
 
+      # The key covers every input the cached artifacts were built from, not
+      # just the versions file. A key that omitted gate.yml let a provisioning
+      # change restore the old cache and silently not take effect -- the guards
+      # below short-circuit on a hit, so nothing new ran and the job went green
+      # in 65 seconds. lean-toolchain is here because ~/.elan exists to hold
+      # exactly that toolchain, and ImageOS because the opam cache is ~985 MB of
+      # natively compiled binaries built against one runner image.
+      #
+      # The cost is a cold rebuild, about eleven minutes, on any change to these
+      # files. That is the correct trade: a cache that can mask a provisioning
+      # change is worse than a slow build.
       - name: Cache elan and Lean toolchain
         uses: actions/cache@v4
         with:
           path: ~/.elan
-          key: elan-${{ runner.os }}-${{ hashFiles('toolchains.yaml') }}
+          key: elan-${{ env.ImageOS }}-${{ hashFiles('toolchains.yaml', '.github/workflows/gate.yml', 'tests/fixtures/lean4/lean-toolchain') }}
 
       - name: Cache opam switch
         uses: actions/cache@v4
         with:
           path: ~/.opam
-          key: opam-${{ runner.os }}-${{ hashFiles('toolchains.yaml') }}
+          key: opam-${{ env.ImageOS }}-${{ hashFiles('toolchains.yaml', '.github/workflows/gate.yml', 'tests/fixtures/lean4/lean-toolchain') }}
 
       - name: Provision Lean 4
         shell: bash
@@ -171,7 +183,7 @@ jobs:
           # packages even with OPAMYES set, and the install silently does not
           # happen.
           opam option depext-run-installs=true
-          opam install -y "why3.${WHY3_VERSION}" alt-ergo
+          opam install -y "why3.${WHY3_VERSION}" "alt-ergo.${ALT_ERGO_VERSION}"
           if ! command -v easycrypt >/dev/null; then
             # Pinned from a checkout rather than a git+url pin: this is the form
             # that was actually exercised.
@@ -245,7 +257,7 @@ jobs:
       # require_toolchain turns a skip into a failure whenever CI is set, so a
       # fixture test that would have skipped here fails the job instead.
       - name: Backend fixture tests
-        run: pytest -q -m toolchain
+        run: pytest -v -m toolchain
 
       - name: check_proofs
         shell: bash

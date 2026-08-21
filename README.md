@@ -114,6 +114,27 @@ typo.
 `toolchains.yaml` holds the pinned versions CI provisions, in one place, so a
 version change is a corpus-wide event rather than a CI tweak.
 
+### Every paper repository must set `ZK_REQUIRE_CLAIMS=1`
+
+Core sets it to `0`, and that is correct here: core holds no claims, so the
+claims and proof steps have nothing to check and say so out loud.
+
+Carried into a paper repository, that default is the exact failure this
+repository exists to prevent. `ZK_REQUIRE_CLAIMS=0` with a claims glob that
+matches nothing produces a proof gate that passes having verified nothing, and
+it looks identical in the Actions list to one that verified everything. Set it
+to `1`, where an empty glob is a hard failure.
+
+This is a requirement on the paper template in instruction 004, recorded here
+because the observation came from reading a real CI log: the `check_proofs`
+step in gate run #3 printed
+
+```
+No claim files found. Expected in core, which holds no claims.
+```
+
+and exited zero, which is right for core and would be a lie anywhere else.
+
 ### Cross-checking
 
 Each theorem is reported as `UNFORMALIZED`, `SINGLE`, or `CROSSCHECKED`, where

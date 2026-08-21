@@ -126,3 +126,82 @@ def test_gate_provisions_the_versions_toolchains_yaml_names(pins, workflow_text)
     assert "LEAN_TOOLCHAIN" in workflow_text
     assert "OCAML_VERSION" in workflow_text
     assert "WHY3_VERSION" in workflow_text
+
+
+# --------------------------------------------------------------------------
+# Cache correctness. A cache key that omits an input the cached artifacts were
+# built from lets a change restore the old cache and silently not take effect.
+# That happened: run #3 went green in 65 seconds having provisioned nothing,
+# because the key covered only toolchains.yaml.
+# --------------------------------------------------------------------------
+
+CACHE_INPUTS = (
+    "toolchains.yaml",
+    ".github/workflows/gate.yml",
+    "tests/fixtures/lean4/lean-toolchain",
+)
+
+
+def _cache_keys(workflow_text: str) -> list[str]:
+    return [line.strip() for line in workflow_text.splitlines() if line.strip().startswith("key:")]
+
+
+def test_there_are_cache_keys_to_check(workflow_text):
+    assert len(_cache_keys(workflow_text)) == 2, "expected an elan cache and an opam cache"
+
+
+@pytest.mark.parametrize("source", CACHE_INPUTS)
+def test_every_cache_key_covers_every_provisioning_input(source, workflow_text):
+    for key in _cache_keys(workflow_text):
+        assert source in key, f"cache key does not cover {source}: {key}"
+
+
+def test_cache_keys_are_pinned_to_the_runner_image(workflow_text):
+    """The opam cache is ~985 MB of natively compiled OCaml binaries built
+    against one image. runner.os is only 'Linux' and does not distinguish one
+    image from the next."""
+    for key in _cache_keys(workflow_text):
+        assert "env.ImageOS" in key, key
+
+
+def test_the_runner_image_does_not_float(workflow_text):
+    """ubuntu-latest moves without a commit, which would move the base under a
+    cache keyed on ImageOS only at the family level."""
+    assert "ubuntu-latest" not in workflow_text
+    assert "runs-on: ubuntu-24.04" in workflow_text
+
+
+# --------------------------------------------------------------------------
+# Anything asserted must also be pinned to the installer
+# --------------------------------------------------------------------------
+
+
+def test_alt_ergo_is_pinned_and_matches_what_is_asserted(pins, workflow_text):
+    """It was installed unpinned while its version was asserted. A cold rebuild
+    after an upstream release would install one version and assert another."""
+    version = pins["easycrypt"]["alt_ergo"]
+    assert isinstance(version, str) and version.strip()
+    assert f"Alt-Ergo@{version}" in pins["easycrypt"]["solvers"], (
+        "the pinned Alt-Ergo version is not the one the solver set asserts"
+    )
+    assert "ALT_ERGO_VERSION" in workflow_text, "the pin is recorded but never used"
+    assert "alt-ergo.${ALT_ERGO_VERSION}" in workflow_text
+
+
+def test_every_pinned_version_reaches_the_installer(pins, workflow_text):
+    """A version named here and never referenced by the workflow is decoration."""
+    for var in ("LEAN_TOOLCHAIN", "OCAML_VERSION", "WHY3_VERSION", "ALT_ERGO_VERSION", "EC_REV"):
+        assert workflow_text.count(var) >= 2, f"{var} is exported but never consumed"
+
+
+# --------------------------------------------------------------------------
+# A job whose purpose is proving specific checks ran must name them
+# --------------------------------------------------------------------------
+
+
+def test_both_test_steps_name_the_tests_they_run(workflow_text):
+    """`pytest -q` prints dots. When the question is 'did this specific test
+    actually run', dots force an inference from a count instead of an answer."""
+    assert "pytest -v -m toolchain" in workflow_text
+    assert "pytest -v -m 'not toolchain'" in workflow_text
+    assert "pytest -q -m" not in workflow_text

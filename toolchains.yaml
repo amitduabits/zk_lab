@@ -55,6 +55,10 @@ easycrypt:
   version_command: "easycrypt config"
   ocaml: "4.14.1"
   why3: "1.8.2"
+  # Named separately because the installer needs a version to pin to. The solver
+  # list below asserts what was observed; this is what gets installed. A cold
+  # rebuild with these out of step installs one version and asserts another.
+  alt_ergo: "2.6.3"
   # An EasyCrypt result is trust-relative to this set, so it is part of the
   # toolchain identifier a claim pins, exactly as observed from
   # `easycrypt config`. Bracketed variants are separate entries.
