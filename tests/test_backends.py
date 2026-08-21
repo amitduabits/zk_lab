@@ -77,12 +77,13 @@ def test_require_toolchain_fails_rather_than_skips_when_ci_is_set(monkeypatch):
             raise AssertionError("must not be reached")
 
     monkeypatch.setenv("CI", "true")
-    with pytest.raises(Exception) as caught:
+    with pytest.raises(BaseException) as caught:
         require_toolchain(Absent())
     assert "CI is set" in str(caught.value)
-    assert not isinstance(caught.value, type(pytest.skip.Exception("x"))), (
+    assert not isinstance(caught.value, pytest.skip.Exception), (
         "in CI an absent toolchain must fail, never skip"
     )
+    assert isinstance(caught.value, pytest.fail.Exception)
 
 
 def test_require_toolchain_skips_when_ci_is_unset(monkeypatch):
@@ -99,7 +100,7 @@ def test_require_toolchain_skips_when_ci_is_unset(monkeypatch):
             raise AssertionError("must not be reached")
 
     monkeypatch.delenv("CI", raising=False)
-    with pytest.raises(BaseException) as caught:
+    with pytest.raises(pytest.skip.Exception) as caught:
         require_toolchain(Absent())
     assert "not installed" in str(caught.value)
 
