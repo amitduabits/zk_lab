@@ -59,12 +59,67 @@ Both families carry these.
 
 | Field | Type | Null allowed | Meaning |
 |---|---|---|---|
-| `assumption` | list of strings | no | The hardness and setup assumptions the theorem rests on. **Must be non-empty.** A theorem that truly assumes nothing is unconditional and should say so with an explicit entry such as `information-theoretic`; an empty list is far more often an omission than a claim of unconditionality, so it is rejected. For EasyCrypt-backed theorems this list is not documentation only: the checker reconciles it against the axioms in scope of the entry (see below). |
+| `assumption` | list of entries | no | The hardness and setup assumptions the theorem rests on, each a bare string or a mapping (see **Assumptions** below). **Must be non-empty.** A theorem that truly assumes nothing is unconditional and should say so with an explicit entry such as `information-theoretic`; an empty list is far more often an omission than a claim of unconditionality, so it is rejected. For EasyCrypt-backed theorems this list is not documentation only: the checker reconciles it against the axioms in scope of the entry (see below). |
 | `model` | string | no | One of `standard`, `ROM`, `AGM`, `GGM`, `CRS`. The idealized model the proof lives in. |
 | `setup` | string | no | One of `trusted`, `universal`, `transparent`. |
 | `proof_path` | string | yes | Path to the human-readable proof. Must exist on disk when non-null. |
 | `machine_checked` | list of check records | no (use `[]`) | The machine checks that audit this theorem, one record per check. An empty list means the proof is not formalized. **The key is always present.** `null` is rejected: it was the pre-amendment spelling and must not quietly pass for `[]`. |
 | `extractor_path` | string | yes | Path to the extractor construction, where the theorem asserts knowledge soundness or simulation extractability. `null` when the theorem asserts neither. |
+
+## Assumptions
+
+An assumption entry is either a bare string, which means name-only:
+
+```yaml
+assumption:
+  - ROM
+  - q-DLOG
+```
+
+or a mapping, which can also say how each formalisation spells it:
+
+```yaml
+assumption:
+  - name: q-DLOG
+    binds:
+      easycrypt: dlog_hard
+      lean4: qDLog
+      coq: q_dlog
+  - ROM
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | yes | The assumption as a paper would write it. This is what a reader sees. |
+| `binds` | **no** | Per-backend identifiers. Keys must be backends that have an adapter. |
+
+### Why the field is not just a string
+
+It was doing two jobs at once: naming the assumption the way a paper names it,
+and naming it the way a formalisation names it. Those are rarely the same word.
+A claim that says `q-DLOG` against an EasyCrypt development whose axiom is
+`dlog_hard` fails reconciliation **in both directions at once** -- the axiom is
+undeclared, and the assumption is unbacked -- and no amount of case or separator
+folding helps, because they are different words.
+
+The deeper reason is cross-checking. The same assumption formalised in two
+assistants has two different identifiers, and a single string cannot hold both.
+Name matching cannot express that situation at all.
+
+Reconciliation compares `binds[<backend>]` when the entry has one for the
+backend being checked, and `name` otherwise. A binding is not an escape hatch:
+it says *which name to compare*, and a wrong binding still fails.
+
+`binds` is genuinely optional, unlike the presence-required keys elsewhere in
+this schema. That discipline exists to make an absence of *evidence* visible; an
+assumption with no binding is the ordinary case and its name is right there on
+the page, so nothing is hidden by leaving it out.
+
+Today only the EasyCrypt backend consumes bindings, because Lean's and Coq's
+permitted axiom sets are intrinsic to the assistant rather than claim-specific.
+A `lean4` or `coq` binding is recorded and validated but not yet compared
+against anything, and this paragraph is here so that is not mistaken for a check
+that runs.
 
 ## Check records
 

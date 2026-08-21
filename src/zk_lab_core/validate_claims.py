@@ -26,6 +26,7 @@ from .schema import (
     ROLES,
     SETUPS,
     STATUSES,
+    Assumption,
     BaseClaim,
     CheckRecord,
     TheoremClaim,
@@ -127,9 +128,41 @@ def _check_assumptions(claim: BaseClaim, out: list[Violation]) -> None:
         )
         return
     for entry in assumptions:
-        if _is_blank(entry):
+        _check_one_assumption(entry, out)
+
+
+def _check_one_assumption(entry: Assumption, out: list[Violation]) -> None:
+    """A bare string arrives here as an Assumption with no binds. Nothing below
+    treats the two spellings differently, which is the point: a bare string is
+    the mapping form with the optional half left off."""
+    if entry.name is MISSING:
+        out.append(
+            Violation(V.MISSING_FIELD, entry.where, "an assumption mapping needs a 'name'")
+        )
+    elif entry.name is not INVALID and _is_blank(entry.name):
+        out.append(Violation(V.EMPTY_ASSUMPTIONS, entry.where, "the assumption name is blank"))
+
+    if not _present(entry.binds):
+        return
+    for backend, identifier in sorted(entry.binds.items()):
+        if backend not in BACKENDS:
             out.append(
-                Violation(V.EMPTY_ASSUMPTIONS, claim.where, "an assumption entry is blank")
+                Violation(
+                    V.UNKNOWN_BACKEND,
+                    entry.where,
+                    f"binds names {backend!r}, which has no adapter; known backends "
+                    f"are {', '.join(BACKENDS)}. A binding nothing can consume looks "
+                    "like a binding and is not.",
+                )
+            )
+        elif _is_blank(identifier):
+            out.append(
+                Violation(
+                    V.MISSING_FIELD,
+                    entry.where,
+                    f"binds[{backend!r}] is empty; give the identifier the "
+                    "formalisation actually uses, or leave the binding out",
+                )
             )
 
 

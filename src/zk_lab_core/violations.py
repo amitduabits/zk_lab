@@ -34,6 +34,7 @@ UNKNOWN_BACKEND = "unknown-backend"
 CROSSCHECK_WITHOUT_PRIMARY = "crosscheck-without-primary"
 DUPLICATE_CHECK_TARGET = "duplicate-check-target"
 CHECK_RECORD_SHAPE = "check-record-shape"
+ASSUMPTION_SHAPE = "assumption-shape"
 
 # --- experiment runner: the run must not start, or did not complete ----------
 NOT_A_GIT_REPO = "not-a-git-repo"
@@ -70,10 +71,11 @@ REGISTRY: dict[str, str] = {
     DEPENDENCY_CYCLE: "the dependency graph contains a cycle",
     UNSUPPORTED_DEPENDENCY: "a supported claim depends on a claim that is not supported",
     MISSING_PATH: "a referenced path does not exist on disk",
-    UNKNOWN_BACKEND: "a check record names a proof assistant the dispatcher cannot run",
+    UNKNOWN_BACKEND: "a proof assistant is named that the dispatcher has no adapter for",
     CROSSCHECK_WITHOUT_PRIMARY: "a theorem has a crosscheck record but no primary one",
     DUPLICATE_CHECK_TARGET: "two check records share a (backend, target) pair",
     CHECK_RECORD_SHAPE: "a machine_checked entry is not a mapping",
+    ASSUMPTION_SHAPE: "an assumption entry is neither a string nor a mapping",
     NOT_A_GIT_REPO: "the root is not a git repository with a commit",
     DIRTY_TREE: "the tree or a proof-system dependency has uncommitted changes",
     CONFIG_INVALID: "the experiment config is unreadable or has unknown keys",

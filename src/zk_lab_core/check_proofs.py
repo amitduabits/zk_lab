@@ -173,7 +173,7 @@ def load_allowlist(path: Path | None) -> Allowlist:
 
 
 def _reconcile_easycrypt(
-    outcome: CheckOutcome, declared: Sequence[str]
+    outcome: CheckOutcome, declared: Sequence[Any], backend: str = "easycrypt"
 ) -> tuple[CheckOutcome, dict[str, Any]]:
     """Compare the axioms EasyCrypt has in scope against the claim's assumptions.
 
@@ -188,12 +188,27 @@ def _reconcile_easycrypt(
     into the report rather than being dropped once it has been noted here.
     """
     observed = tuple(outcome.axioms)
-    declared_map = {_normalise(name): name for name in declared}
+    # An assumption is compared under its binding for this backend when it has
+    # one, and under its own name otherwise. A paper says q-DLOG; the EasyCrypt
+    # development says dlog_hard; the binding is what lets those be the same
+    # assumption without either side having to adopt the other's spelling.
+    compared: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for entry in declared:
+        identifier = entry.identifier_for(backend) if hasattr(entry, "identifier_for") else entry
+        if not isinstance(identifier, str) or not identifier.strip():
+            continue
+        compared[_normalise(identifier)] = identifier
+        human = getattr(entry, "name", identifier)
+        names[_normalise(identifier)] = human if isinstance(human, str) else identifier
+    declared_map = compared
     observed_map = {_normalise(name): name for name in observed}
     undeclared = [observed_map[key] for key in sorted(set(observed_map) - set(declared_map))]
     unused = [declared_map[key] for key in sorted(set(declared_map) - set(observed_map))]
     detail = {
-        "declared_assumptions": list(declared),
+        "declared_assumptions": [declared_map[k] for k in sorted(declared_map)],
+        "assumption_names": [names[k] for k in sorted(names)],
+        "compared_under": backend,
         "axioms_in_scope": list(observed),
         "undeclared_axioms": undeclared,
         "declared_but_absent": unused,
@@ -287,7 +302,7 @@ def run_one_check(
 
     if record.backend == "easycrypt" and outcome.status == PASS:
         assumptions = claim.assumption if isinstance(claim.assumption, tuple) else ()
-        outcome, detail = _reconcile_easycrypt(outcome, assumptions)
+        outcome, detail = _reconcile_easycrypt(outcome, assumptions, record.backend)
         result["reconciliation"] = detail
 
     result.update(

@@ -561,12 +561,23 @@ def test_easycrypt_adapter_passes_a_clean_file_and_reports_axioms_in_scope(tmp_p
 def test_easycrypt_refuses_to_pin_a_toolchain_with_no_solver_set(tmp_path: Path):
     """An EasyCrypt result is trust-relative to its solvers. A pin that omits
     them would let a check pass while forgetting what it trusted, so the adapter
-    reports no toolchain at all and the dispatcher turns that into ERROR."""
+    reports no toolchain at all and the dispatcher turns that into ERROR.
+
+    The stub config below carries a valid git-hash line on purpose. Without it
+    the version lookup fails first and this test passes without the solver rule
+    existing at all -- which is exactly what the mutation harness caught.
+    """
     from zk_lab_core.backends.base import CommandResult
 
     entry = tmp_path / "good.ec"
     entry.write_text("lemma ok : true.\n", "utf-8")
-    adapter = StubEasyCrypt("no provers listed here\n", CommandResult(0, "", "", False))
+    config = "git-hash: r2026.07\nno provers are listed here\n"
+    from zk_lab_core.backends.easycrypt import parse_git_hash
+
+    assert parse_git_hash(config) == "r2026.07", (
+        "the version must resolve, so that only the solver rule can fail this"
+    )
+    adapter = StubEasyCrypt(config, CommandResult(0, "", "", False))
     assert adapter.observed_toolchain(entry) is None
 
 

@@ -30,6 +30,7 @@ from .violations import Violation
 __all__ = [
     "INVALID",
     "MISSING",
+    "Assumption",
     "BaseClaim",
     "CheckRecord",
     "EmpiricalClaim",
@@ -83,6 +84,43 @@ class SourceRef:
     def render(self) -> str:
         ident = f" ({self.claim_id})" if self.claim_id else ""
         return f"{self.path}[{self.index}]{ident}"
+
+
+@dataclass
+class Assumption:
+    """One hardness or setup assumption a theorem rests on.
+
+    Written either as a bare string, which means name-only, or as a mapping with
+    a `name` and optional per-backend `binds`. The field was doing two jobs at
+    once: naming the assumption the way a paper names it, and naming it the way
+    a formalisation names it. Those are rarely the same word -- a paper's q-DLOG
+    against an EasyCrypt `axiom dlog_hard` -- and reconciling one against the
+    other by name fails in both directions at once. Worse, the same assumption
+    cross-checked in two assistants has two different identifiers, which name
+    matching cannot express at all.
+
+    `binds` is genuinely optional, unlike the presence-required keys elsewhere in
+    this schema. The discipline there exists to make an *absence of evidence*
+    visible; an assumption with no binding is the ordinary case and its name is
+    right there on the page, so nothing is hidden by leaving it out.
+    """
+
+    FIELDS: ClassVar[tuple[str, ...]] = ("name", "binds")
+
+    source: SourceRef
+    index: int = -1
+    name: Any = MISSING
+    binds: Any = MISSING
+
+    @property
+    def where(self) -> str:
+        return f"{self.source.render()} assumption[{self.index}]"
+
+    def identifier_for(self, backend: str) -> Any:
+        """The name to compare against what `backend` actually declares."""
+        if isinstance(self.binds, dict) and backend in self.binds:
+            return self.binds[backend]
+        return self.name
 
 
 @dataclass
@@ -199,7 +237,9 @@ KINDS: dict[str, type[BaseClaim]] = {
 }
 
 #: Fields declared as lists of strings rather than scalars.
-_LIST_FIELDS: frozenset[str] = frozenset({"depends_on", "run_ids", "assumption"})
+_LIST_FIELDS: frozenset[str] = frozenset({"depends_on", "run_ids"})
+#: Fields declared as a list of assumption entries (string or mapping).
+_ASSUMPTION_FIELDS: frozenset[str] = frozenset({"assumption"})
 #: Fields declared as a list of check-record mappings.
 _RECORD_FIELDS: frozenset[str] = frozenset({"machine_checked"})
 
@@ -226,6 +266,59 @@ class _Reader:
                     f"known keys are {', '.join(sorted(known))}",
                 )
         return {name: self._read(name, cls) for name in cls.FIELDS}
+
+    def _read_assumptions(self, name: str, value: Any) -> Any:
+        if not isinstance(value, list):
+            self._bad(V.FIELD_TYPE, f"{name!r} must be a list")
+            return INVALID
+        entries: list[Assumption] = []
+        for index, raw in enumerate(value):
+            where = f"{name}[{index}]"
+            if isinstance(raw, str):
+                entries.append(Assumption(source=self._source, index=index, name=raw))
+                continue
+            if not isinstance(raw, dict):
+                self._bad(
+                    V.ASSUMPTION_SHAPE,
+                    f"{where} must be a string or a mapping with a 'name', "
+                    f"got {type(raw).__name__}",
+                )
+                continue
+            for key in raw:
+                if key not in Assumption.FIELDS:
+                    self._bad(
+                        V.UNKNOWN_FIELD,
+                        f"{where} has key {key!r}; known keys are "
+                        f"{', '.join(Assumption.FIELDS)}",
+                    )
+            entry_name: Any = MISSING
+            if "name" in raw:
+                if isinstance(raw["name"], str):
+                    entry_name = raw["name"]
+                else:
+                    self._bad(V.FIELD_TYPE, f"{where}.name must be a string")
+                    entry_name = INVALID
+            binds: Any = MISSING
+            if "binds" in raw:
+                candidate = raw["binds"]
+                if not isinstance(candidate, dict):
+                    self._bad(V.FIELD_TYPE, f"{where}.binds must be a mapping")
+                    binds = INVALID
+                else:
+                    bad = False
+                    for backend, identifier in candidate.items():
+                        if not isinstance(identifier, str):
+                            self._bad(
+                                V.FIELD_TYPE,
+                                f"{where}.binds[{backend!r}] must be a string, "
+                                f"got {type(identifier).__name__}",
+                            )
+                            bad = True
+                    binds = INVALID if bad else dict(candidate)
+            entries.append(
+                Assumption(source=self._source, index=index, name=entry_name, binds=binds)
+            )
+        return tuple(entries)
 
     def _read_records(self, name: str, value: Any) -> Any:
         if not isinstance(value, list):
@@ -279,6 +372,8 @@ class _Reader:
             return INVALID
         if name in _RECORD_FIELDS:
             return self._read_records(name, value)
+        if name in _ASSUMPTION_FIELDS:
+            return self._read_assumptions(name, value)
         if name in _LIST_FIELDS:
             if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
                 self._bad(V.FIELD_TYPE, f"{name!r} must be a list of strings")

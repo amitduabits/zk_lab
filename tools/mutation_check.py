@@ -31,6 +31,8 @@ class Mutation:
     module: str
     old: str
     new: str
+    #: Set when the suite that gates this rule is not the one the module maps to.
+    tests_override: str | None = None
 
     @property
     def tests(self) -> str:
@@ -39,6 +41,8 @@ class Mutation:
         Scoping matters beyond speed: if a runner mutation were caught only by a
         validator test, that would be a coincidence, not a gate.
         """
+        if self.tests_override:
+            return self.tests_override
         return {
             "run_experiment.py": "tests/test_run_experiment.py",
             "check_proofs.py": "tests/test_check_proofs.py",
@@ -107,6 +111,19 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation("null machine_checked treated as an empty list", "schema.py",
              "            if name in _RECORD_FIELDS:\n                self._bad(",
              "            if False:\n                self._bad("),
+    # --- assumption bindings ---
+    Mutation("binding ignored, falls back to name", "schema.py",
+             "        if isinstance(self.binds, dict) and backend in self.binds:",
+             "        if False:",
+             tests_override="tests/test_check_proofs.py"),
+    Mutation("unknown bind backend accepted", "validate_claims.py",
+             "        if backend not in BACKENDS:", "        if False:"),
+    Mutation("blank binding identifier accepted", "validate_claims.py",
+             "        elif _is_blank(identifier):", "        elif False:"),
+    Mutation("assumption name presence not required", "validate_claims.py",
+             "    if entry.name is MISSING:", "    if False:"),
+    Mutation("assumption entry shape not checked", "schema.py",
+             "            if not isinstance(raw, dict):", "            if False:"),
     # --- experiment runner ---
     Mutation("dirty-tree refusal disabled", "run_experiment.py",
              "if (tree_dirty or dep_dirty) and not allow_dirty:", "if False:"),
