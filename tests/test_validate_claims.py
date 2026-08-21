@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import empirical, theorem, without
+from conftest import check_record, empirical, theorem, without
 from zk_lab_core import violations as V
 
 # --------------------------------------------------------------------------
@@ -53,8 +53,8 @@ def test_non_supported_claim_may_depend_on_a_weaker_claim(write_claims, validate
 
 def test_paths_that_exist_are_accepted(write_claims, validate, tmp_path: Path):
     (tmp_path / "proof.tex").write_text("x", encoding="utf-8")
-    (tmp_path / "checked.lean").write_text("x", encoding="utf-8")
-    path = write_claims(theorem(proof_path="proof.tex", machine_checked="checked.lean"))
+    (tmp_path / "extract.tex").write_text("x", encoding="utf-8")
+    path = write_claims(theorem(proof_path="proof.tex", extractor_path="extract.tex"))
     assert validate(path, root=tmp_path).exit_code == 0
 
 
@@ -133,10 +133,17 @@ def test_theorem_omitting_machine_checked_key_rejected(write_claims, validate):
     validate(path).assert_rejected(V.MACHINE_CHECKED_KEY_ABSENT)
 
 
-def test_theorem_with_explicit_null_machine_checked_accepted(write_claims, validate):
+def test_theorem_with_an_empty_check_list_accepted(write_claims, validate):
     """An unformalized proof is legal. Saying so out loud is the requirement."""
-    path = write_claims(theorem(machine_checked=None))
+    path = write_claims(theorem(machine_checked=[]))
     assert validate(path).exit_code == 0
+
+
+def test_theorem_with_null_machine_checked_rejected(write_claims, validate):
+    """Since the amendment, the field is a list. 'null' is the pre-amendment
+    spelling and must not quietly mean the same thing as '[]'."""
+    path = write_claims(theorem(machine_checked=None))
+    validate(path).assert_rejected(V.FIELD_TYPE)
 
 
 # --------------------------------------------------------------------------
@@ -209,7 +216,7 @@ def test_supported_claim_depending_across_files_rejected(write_claims, validate)
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("field", ["proof_path", "machine_checked", "extractor_path"])
+@pytest.mark.parametrize("field", ["proof_path", "extractor_path"])
 def test_theorem_missing_path_rejected(field, write_claims, validate):
     path = write_claims(theorem(**{field: "nowhere/absent.txt"}))
     validate(path).assert_rejected(V.MISSING_PATH)
@@ -308,3 +315,136 @@ def test_violation_produces_a_nonzero_process_exit(write_claims, validate_subpro
     result = validate_subprocess(path)
     assert result.returncode != 0
     assert V.EMPTY_ASSUMPTIONS in result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------------
+# Check records (schema amendment 002-0)
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def with_entry(tmp_path: Path):
+    """Create the file a check record points at, so path checks are not the
+    thing under test."""
+
+    def _make(relative: str = "Proofs/Example.lean") -> Path:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("theorem main_theorem : True := trivial\n", encoding="utf-8")
+        return target
+
+    return _make
+
+
+def test_theorem_with_a_primary_check_record_accepted(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record()]))
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+def test_unknown_backend_rejected(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record(backend="isabelle")]))
+    validate(path).assert_rejected(V.UNKNOWN_BACKEND)
+
+
+def test_crosscheck_without_a_primary_rejected(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record(role="crosscheck")]))
+    validate(path).assert_rejected(V.CROSSCHECK_WITHOUT_PRIMARY)
+
+
+def test_crosscheck_alongside_a_primary_accepted(write_claims, validate, with_entry):
+    with_entry()
+    with_entry("Proofs/Example.v")
+    path = write_claims(
+        theorem(
+            machine_checked=[
+                check_record(role="primary"),
+                check_record(backend="coq", entry="Proofs/Example.v", role="crosscheck"),
+            ]
+        )
+    )
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+def test_two_records_with_the_same_backend_and_target_rejected(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record(), check_record()]))
+    validate(path).assert_rejected(V.DUPLICATE_CHECK_TARGET)
+
+
+def test_same_target_in_a_different_backend_accepted(write_claims, validate, with_entry):
+    """This is precisely what a cross-check is; it must not trip the duplicate rule."""
+    with_entry()
+    with_entry("Proofs/Example.v")
+    path = write_claims(
+        theorem(
+            machine_checked=[
+                check_record(),
+                check_record(backend="coq", entry="Proofs/Example.v", role="crosscheck"),
+            ]
+        )
+    )
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+def test_same_backend_with_a_different_target_accepted(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(
+        theorem(
+            machine_checked=[
+                check_record(target="Example.lemma_one"),
+                check_record(target="Example.lemma_two", role="crosscheck"),
+            ]
+        )
+    )
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+@pytest.mark.parametrize("field", ["backend", "entry", "target", "toolchain", "role"])
+def test_check_record_missing_field_rejected(field, write_claims, validate, with_entry):
+    with_entry()
+    record = check_record()
+    del record[field]
+    path = write_claims(theorem(machine_checked=[record]))
+    validate(path).assert_rejected(V.MISSING_FIELD)
+
+
+@pytest.mark.parametrize("field", ["backend", "entry", "target", "toolchain", "role"])
+def test_check_record_blank_field_rejected(field, write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record(**{field: "  "})]))
+    outcome = validate(path)
+    assert outcome.exit_code != 0, outcome.output
+
+
+def test_check_record_unknown_role_rejected(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record(role="advisory")]))
+    validate(path).assert_rejected(V.BAD_ENUM)
+
+
+def test_check_record_entry_that_does_not_exist_rejected(write_claims, validate):
+    path = write_claims(theorem(machine_checked=[check_record(entry="Proofs/Absent.lean")]))
+    validate(path).assert_rejected(V.MISSING_PATH)
+
+
+def test_check_record_that_is_not_a_mapping_rejected(write_claims, validate):
+    path = write_claims(theorem(machine_checked=["Proofs/Example.lean"]))
+    validate(path).assert_rejected(V.CHECK_RECORD_SHAPE)
+
+
+def test_check_record_with_an_unknown_key_rejected(write_claims, validate, with_entry):
+    with_entry()
+    path = write_claims(theorem(machine_checked=[check_record(sorry_ok="yes")]))
+    validate(path).assert_rejected(V.UNKNOWN_FIELD)
+
+
+def test_machine_checked_that_is_not_a_list_rejected(write_claims, validate):
+    path = write_claims(theorem(machine_checked="Proofs/Example.lean"))
+    validate(path).assert_rejected(V.FIELD_TYPE)

@@ -50,9 +50,21 @@ _VALID_THEOREM: dict[str, Any] = {
     "model": "AGM",
     "setup": "universal",
     "proof_path": None,
-    "machine_checked": None,
+    "machine_checked": [],
     "extractor_path": None,
 }
+
+
+def check_record(**overrides: Any) -> dict[str, Any]:
+    """A well-formed machine_checked entry. `entry` must exist on disk."""
+    return {
+        "backend": "lean4",
+        "entry": "Proofs/Example.lean",
+        "target": "Example.main_theorem",
+        "toolchain": "lean4:4.9.0+mathlib:0" * 1,
+        "role": "primary",
+        **overrides,
+    }
 
 
 def empirical(**overrides: Any) -> dict[str, Any]:

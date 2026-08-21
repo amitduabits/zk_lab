@@ -31,6 +31,7 @@ __all__ = [
     "INVALID",
     "MISSING",
     "BaseClaim",
+    "CheckRecord",
     "EmpiricalClaim",
     "LoadResult",
     "SourceRef",
@@ -61,6 +62,10 @@ MISSING = _Sentinel("MISSING")
 INVALID = _Sentinel("INVALID")
 
 STATUSES: tuple[str, ...] = ("supported", "partial", "unsupported", "contradicted")
+#: Proof assistants the dispatcher has an adapter for. A claim naming anything
+#: else is rejected at validation, rather than quietly going unchecked.
+BACKENDS: tuple[str, ...] = ("lean4", "coq", "easycrypt")
+ROLES: tuple[str, ...] = ("primary", "crosscheck")
 MODELS: tuple[str, ...] = ("standard", "ROM", "AGM", "GGM", "CRS")
 SETUPS: tuple[str, ...] = ("trusted", "universal", "transparent")
 
@@ -78,6 +83,38 @@ class SourceRef:
     def render(self) -> str:
         ident = f" ({self.claim_id})" if self.claim_id else ""
         return f"{self.path}[{self.index}]{ident}"
+
+
+@dataclass
+class CheckRecord:
+    """One machine check of one declaration, in one assistant.
+
+    A theorem carries a list of these. An empty list is legal and means the
+    proof is not formalized; the key itself is never absent, so the difference
+    between "not formalized" and "nobody filled this in" stays visible.
+
+    `toolchain` is the pinned identifier the check must run under. It is
+    compared for exact equality against what the adapter observes, and a
+    mismatch is an ERROR rather than a pass, because a proof that checked under
+    a different library revision is a different proof.
+    """
+
+    FIELDS: ClassVar[tuple[str, ...]] = ("backend", "entry", "target", "toolchain", "role")
+
+    source: SourceRef
+    index: int = -1
+    backend: Any = MISSING
+    entry: Any = MISSING
+    target: Any = MISSING
+    toolchain: Any = MISSING
+    role: Any = MISSING
+
+    @property
+    def where(self) -> str:
+        return f"{self.source.render()} machine_checked[{self.index}]"
+
+    def identity(self) -> tuple[Any, Any]:
+        return (self.backend, self.target)
 
 
 @dataclass
@@ -144,10 +181,8 @@ class TheoremClaim(BaseClaim):
         "machine_checked",
         "extractor_path",
     )
-    NULLABLE: ClassVar[frozenset[str]] = frozenset(
-        {"proof_path", "machine_checked", "extractor_path"}
-    )
-    PATH_FIELDS: ClassVar[tuple[str, ...]] = ("proof_path", "machine_checked", "extractor_path")
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"proof_path", "extractor_path"})
+    PATH_FIELDS: ClassVar[tuple[str, ...]] = ("proof_path", "extractor_path")
     KIND: ClassVar[str] = "theorem"
 
     assumption: Any = MISSING
@@ -165,6 +200,8 @@ KINDS: dict[str, type[BaseClaim]] = {
 
 #: Fields declared as lists of strings rather than scalars.
 _LIST_FIELDS: frozenset[str] = frozenset({"depends_on", "run_ids", "assumption"})
+#: Fields declared as a list of check-record mappings.
+_RECORD_FIELDS: frozenset[str] = frozenset({"machine_checked"})
 
 
 class _Reader:
@@ -172,6 +209,7 @@ class _Reader:
 
     def __init__(self, data: dict[str, Any], source: SourceRef) -> None:
         self._data = data
+        self._source = source
         self._where = source.render()
         self.violations: list[Violation] = []
 
@@ -189,6 +227,40 @@ class _Reader:
                 )
         return {name: self._read(name, cls) for name in cls.FIELDS}
 
+    def _read_records(self, name: str, value: Any) -> Any:
+        if not isinstance(value, list):
+            self._bad(V.FIELD_TYPE, f"{name!r} must be a list of check records")
+            return INVALID
+        records: list[CheckRecord] = []
+        for index, entry in enumerate(value):
+            if not isinstance(entry, dict):
+                self._bad(V.CHECK_RECORD_SHAPE, f"{name}[{index}] is not a mapping")
+                continue
+            for key in entry:
+                if key not in CheckRecord.FIELDS:
+                    self._bad(
+                        V.UNKNOWN_FIELD,
+                        f"{name}[{index}] has key {key!r}; known keys are "
+                        f"{', '.join(CheckRecord.FIELDS)}",
+                    )
+            fields: dict[str, Any] = {}
+            for field_name in CheckRecord.FIELDS:
+                if field_name not in entry:
+                    fields[field_name] = MISSING
+                    continue
+                raw = entry[field_name]
+                if not isinstance(raw, str):
+                    self._bad(
+                        V.FIELD_TYPE,
+                        f"{name}[{index}].{field_name} must be a string, "
+                        f"got {type(raw).__name__}",
+                    )
+                    fields[field_name] = INVALID
+                else:
+                    fields[field_name] = raw
+            records.append(CheckRecord(source=self._source, index=index, **fields))
+        return tuple(records)
+
     def _read(self, name: str, cls: type[BaseClaim]) -> Any:
         if name not in self._data:
             return MISSING
@@ -196,8 +268,17 @@ class _Reader:
         if value is None:
             if name in cls.NULLABLE:
                 return None
+            if name in _RECORD_FIELDS:
+                self._bad(
+                    V.FIELD_TYPE,
+                    f"{name!r} must be a list of check records; write '[]' for an "
+                    "unformalized proof, not 'null'",
+                )
+                return INVALID
             self._bad(V.FIELD_TYPE, f"{name!r} may not be null")
             return INVALID
+        if name in _RECORD_FIELDS:
+            return self._read_records(name, value)
         if name in _LIST_FIELDS:
             if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
                 self._bad(V.FIELD_TYPE, f"{name!r} must be a list of strings")
