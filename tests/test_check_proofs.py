@@ -591,6 +591,77 @@ def test_no_theorem_claims_at_all_exits_zero(lab):
 
 
 @pytest.mark.toolchain
+def test_live_easycrypt_reconciliation_through_the_dispatcher(tmp_path):
+    """The EasyCrypt reconciliation rule, against the real toolchain.
+
+    Nothing else in CI exercises it. Core holds no claims by design, so the
+    check_proofs step has nothing to check, and the adapter-level fixture tests
+    stop at PASS because the adapter does not reconcile -- the dispatcher does.
+    Without this test, adding an axiom no claim declares goes red nowhere.
+
+    It also exercises the assumption binding end to end: the claim says q-DLOG,
+    the development says dlog_hard, and the binding is what joins them.
+    """
+    import shutil
+
+    from test_backends import FIXTURES, require_toolchain
+    from zk_lab_core.backends.easycrypt import EasyCryptAdapter
+    from zk_lab_core.check_proofs import main
+
+    adapter = EasyCryptAdapter(timeout_seconds=900)
+    require_toolchain(adapter)
+    shutil.copytree(FIXTURES / "easycrypt", tmp_path / "proofs")
+    observed = adapter.observed_toolchain(tmp_path / "proofs" / "with_axiom.ec")
+
+    (tmp_path / "claims.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "claims": [
+                    theorem(
+                        id="T-EC",
+                        assumption=[{"name": "q-DLOG", "binds": {"easycrypt": "dlog_hard"}}],
+                        machine_checked=[
+                            {
+                                "backend": "easycrypt",
+                                "entry": "proofs/with_axiom.ec",
+                                "target": "leans_on_axiom",
+                                "toolchain": observed,
+                                "role": "primary",
+                            }
+                        ],
+                    )
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+    code = main(
+        ["--root", str(tmp_path), "--claims", str(tmp_path / "claims.yaml"),
+         "--report", str(report)],
+        adapters={"easycrypt": adapter},
+    )
+    # Assert on the named lists BEFORE the exit code. A failure here has to say
+    # which axiom, not "assert 1 == 0"; a gate whose red build does not name the
+    # offending thing sends the reader back to the source to guess.
+    check = json.loads(report.read_text())["theorems"][0]["checks"][0]
+    rec = check["reconciliation"]
+    assert rec["undeclared_axioms"] == [], (
+        "axioms in scope that the claim does not declare: "
+        + ", ".join(rec["undeclared_axioms"])
+    )
+    assert rec["declared_but_absent"] == [], (
+        "assumptions the claim declares with no axiom behind them: "
+        + ", ".join(rec["declared_but_absent"])
+    )
+    assert check["status"] == PASS, check["reason"]
+    assert code == 0, "the declared assumption matches the axiom in scope"
+    assert rec["declared_assumptions"] == ["dlog_hard"], "the binding decides what is compared"
+    assert rec["assumption_names"] == ["q-DLOG"], "the human name survives into the record"
+    assert rec["scope_caveat"], "a PASS must carry the scope caveat"
+
+
+@pytest.mark.toolchain
 def test_live_coq_check_with_relative_paths(tmp_path, monkeypatch):
     """The end-to-end shape that a unit test with tmp_path absolutes cannot reach."""
     import shutil
