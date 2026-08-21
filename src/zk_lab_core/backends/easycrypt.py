@@ -49,8 +49,14 @@ _REQUIRE_RE = re.compile(
     r"^\s*require\s+(?:import\s+|export\s+)?([A-Za-z_][\w\s]*?)\.", re.MULTILINE
 )
 _ADMIT_RE = re.compile(r"(?<![A-Za-z0-9_])admit(?![A-Za-z0-9_])")
-_SOLVER_RE = re.compile(r"([A-Za-z][A-Za-z0-9+\-]*)\s*@\s*([0-9][^,\s]*)")
-_VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?)")
+# `easycrypt config` reports provers as `Name@Version`, and the name may carry a
+# bracketed variant: `Alt-Ergo[BV]@2.6.3`. Those variants are separate entries in
+# the trusted set, so the bracket is part of the name and not noise to skip.
+_SOLVER_RE = re.compile(r"([A-Za-z][A-Za-z0-9+\-]*(?:\[[^\]]*\])?)\s*@\s*([0-9][^,\s]*)")
+# EasyCrypt has no version flag at all. `easycrypt config` reports its release as
+# a git-hash line, and that is the only version identifier it offers.
+_GIT_HASH_RE = re.compile(r"^git-hash:\s*(\S+)", re.MULTILINE)
+_KNOWN_PROVERS_RE = re.compile(r"^known provers:.*$", re.MULTILINE)
 _TARGET_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_'.]*$")
 _SMT_FAILURE_MARKERS = ("cannot prove goal", "smt", "timeout", "unable to prove")
 
@@ -85,9 +91,15 @@ def mentions_admit(text: str) -> bool:
 
 
 def parse_solvers(output: str) -> tuple[str, ...]:
-    """Configured provers, as `Name-Version`. Empty when the format is not the
+    """Configured provers, as `Name@Version`. Empty when the format is not the
     one this parser knows, which the caller must treat as 'cannot pin'."""
-    return tuple(sorted({f"{name}-{version}" for name, version in _SOLVER_RE.findall(output)}))
+    return tuple(sorted({f"{name}@{version}" for name, version in _SOLVER_RE.findall(output)}))
+
+
+def parse_git_hash(output: str) -> str | None:
+    """EasyCrypt's release identifier, from `easycrypt config`."""
+    match = _GIT_HASH_RE.search(output)
+    return match.group(1) if match else None
 
 
 class EasyCryptAdapter(Adapter):
@@ -96,30 +108,50 @@ class EasyCryptAdapter(Adapter):
     binary = "easycrypt"
 
     def available(self) -> str | None:
+        """EasyCrypt's release identifier, or None.
+
+        There is deliberately no `--version` attempt here. EasyCrypt has no
+        version flag: `easycrypt --version` answers
+        `Error: easycrypt: unknown option '--version'`, and its whole command
+        surface is compile, llm, cli, config, runtest, why3config, docgen.
+        `easycrypt config` reports `git-hash: <release>`, which is the only
+        version identifier the tool offers, so that is what this reads.
+        """
         if self.which(self.binary) is None:
             return None
-        result = self.run([self.binary, "--version"], timeout=120)
+        result = self.run([self.binary, "config"], timeout=120)
         if result.returncode != 0:
-            result = self.run([self.binary, "config"], timeout=120)
-            if result.returncode != 0:
-                return None
-        match = _VERSION_RE.search(result.output)
-        return match.group(1) if match else None
+            return None
+        return parse_git_hash(result.output)
 
     def observed_toolchain(self, entry: Path) -> str | None:
-        version = self.available()
+        """`easycrypt:<git-hash>+solvers:<every configured prover>`.
+
+        The pin is built from `easycrypt config` alone, because that is the one
+        source that reports both the release and the prover set deterministically
+        on any machine where EasyCrypt runs.
+
+        The why3 version is deliberately NOT in the pin. EasyCrypt links why3 as
+        a library rather than calling its CLI, `easycrypt config` reports only
+        the path of the why3 configuration file and not its version, and a
+        `why3 --version` shell-out would make the pin depend on whether an
+        unrelated binary happens to be on PATH. It is recorded in evidence
+        instead, where an unavailable value is visibly unavailable rather than
+        quietly changing the identifier.
+        """
+        config = self.run([self.binary, "config"], timeout=180)
+        if config.returncode != 0:
+            return None
+        version = parse_git_hash(config.output)
         if version is None:
             return None
-        config = self.run([self.binary, "config"], timeout=180)
         solvers = parse_solvers(config.output)
         if not solvers:
             # No solver set means no honest pin. Returning a partial identifier
             # here would let a check pass while silently forgetting what it
             # trusted.
             return None
-        why3 = _VERSION_RE.search(_why3_line(config.output) or "")
-        why3_part = f"+why3:{why3.group(1)}" if why3 else ""
-        return f"easycrypt:{version}{why3_part}+solvers:{','.join(solvers)}"
+        return f"easycrypt:{version}+solvers:{','.join(solvers)}"
 
     def _search_path(self, entry: Path) -> list[Path]:
         root = self.project_root(entry)
@@ -179,6 +211,13 @@ class EasyCryptAdapter(Adapter):
         config = self.run([self.binary, "config"], timeout=180)
         evidence["solvers_configured"] = list(parse_solvers(config.output))
         evidence["solvers_caveat"] = SOLVER_CAVEAT
+        known = _KNOWN_PROVERS_RE.search(config.output)
+        evidence["known_provers_line"] = known.group(0) if known else None
+        evidence["why3_version"] = self._why3_version()
+        evidence["why3_caveat"] = (
+            "not part of the toolchain pin; easycrypt config does not report it, "
+            "and EasyCrypt links why3 as a library rather than calling its CLI"
+        )
         evidence["authority"] = "easycrypt compile, plus a file-scope axiom enumeration"
 
         includes: list[str] = []
@@ -232,11 +271,13 @@ class EasyCryptAdapter(Adapter):
         )
 
 
-def _why3_line(output: str) -> str | None:
-    for line in output.splitlines():
-        if "why3" in line.lower():
-            return line
-    return None
+    def _why3_version(self) -> str | None:
+        """Informational only. See observed_toolchain for why it is not pinned."""
+        if self.which("why3") is None:
+            return None
+        result = self.run(["why3", "--version"], timeout=60)
+        match = re.search(r"version\s+(\S+)", result.output)
+        return match.group(1) if match else None
 
 
 ADAPTERS["easycrypt"] = EasyCryptAdapter

@@ -6,8 +6,8 @@ Two kinds of test live here and they establish different things.
 adapter concludes from a given piece of assistant output. The Coq samples were
 captured by running Coq 8.18.0, and the Lean 4 samples by running Lean 4.9.0
 under elan 4.2.3, both against the fixtures in `tests/fixtures/`. They are
-transcripts, not guesses. The EasyCrypt samples are still reconstructions and
-are labelled as such.
+transcripts, not guesses. The EasyCrypt samples are marked where they are still
+reconstructions.
 
 **Fixture tests** are marked `toolchain` and run the real assistant against the
 real fixture pair. They are the only tests that establish an adapter works.
@@ -380,7 +380,9 @@ def test_lean_build_hitting_the_shim_error_is_an_error_not_a_failed_proof(tmp_pa
 
 
 # ==========================================================================
-# EasyCrypt -- synthetic samples; the live test below is what validates them
+# EasyCrypt -- transcripts from EasyCrypt r2026.07 (why3 1.8.2, Alt-Ergo 2.6.3,
+# Z3 4.8.12). The config sample below is real output, abridged only in the
+# load-path block.
 # ==========================================================================
 
 EC_WITH_AXIOM = """(* comment mentioning axiom not_a_declaration *)
@@ -400,12 +402,28 @@ lemma bad (x : int) : x = x.
 proof. admit. qed.
 """
 
-# SYNTHETIC. Nobody has run `easycrypt config` against this parser. The
-# toolchain-marked test below is what turns this into a verified format.
-EC_CONFIG = """Configuration file: /root/.config/easycrypt/easycrypt.conf
-why3 library path: /root/.opam/default/lib/why3
-known provers: Alt-Ergo@2.5.4, Z3@4.12.2, CVC5@1.0.8
+# Real `easycrypt config` output from EasyCrypt r2026.07. Two things it settles:
+# the release identifier arrives as a `git-hash:` line and nowhere else (there is
+# no --version flag at all), and provers carry bracketed variants that are
+# separate entries in the trusted set.
+#
+# The load-path line is kept deliberately: it contains an `@` followed by a path,
+# and the solver parser must not mistake it for a prover.
+EC_CONFIG = """git-hash: r2026.07
+load-path:
+  <system>@/opt/opam/ec/lib/easycrypt/theories
+why3 configuration file
+  /root/.config/easycrypt/why3.conf
+EasyCrypt configuration file
+  <none>
+known provers: Alt-Ergo@2.6.3, Alt-Ergo[BV]@2.6.3, Alt-Ergo[counterexamples]@2.6.3, \
+Z3@4.8.12, Z3[counterexamples]@4.8.12, Z3[noBV]@4.8.12
+Commands PATH: /opt/opam/ec/lib/easycrypt/commands
 """
+
+# Real answer to `easycrypt --version`. There is no version flag; the whole
+# command surface is compile, llm, cli, config, runtest, why3config, docgen.
+EC_NO_VERSION_FLAG = "Error: easycrypt: unknown option '--version'.\n"
 
 
 def test_easycrypt_finds_axiom_declarations():
@@ -440,14 +458,35 @@ def test_easycrypt_detects_admit():
     assert easycrypt.mentions_admit(EC_WITH_AXIOM) is False
 
 
-def test_easycrypt_parses_solvers_from_config():
+def test_easycrypt_parses_every_configured_prover_including_variants():
+    """All six, not just the two unbracketed ones. The bracketed variants are
+    separate entries in the set the result is trust-relative to, so dropping
+    them would make the record understate what was trusted."""
     from zk_lab_core.backends import easycrypt
 
     assert easycrypt.parse_solvers(EC_CONFIG) == (
-        "Alt-Ergo-2.5.4",
-        "CVC5-1.0.8",
-        "Z3-4.12.2",
+        "Alt-Ergo@2.6.3",
+        "Alt-Ergo[BV]@2.6.3",
+        "Alt-Ergo[counterexamples]@2.6.3",
+        "Z3@4.8.12",
+        "Z3[counterexamples]@4.8.12",
+        "Z3[noBV]@4.8.12",
     )
+
+
+def test_easycrypt_load_path_is_not_mistaken_for_a_prover():
+    """`<system>@/opt/...` is an `@` in the config that is not a prover."""
+    from zk_lab_core.backends import easycrypt
+
+    assert not any("system" in s for s in easycrypt.parse_solvers(EC_CONFIG))
+
+
+def test_easycrypt_version_comes_from_the_git_hash_line():
+    """EasyCrypt has no version flag. This is the only identifier it offers."""
+    from zk_lab_core.backends import easycrypt
+
+    assert easycrypt.parse_git_hash(EC_CONFIG) == "r2026.07"
+    assert easycrypt.parse_git_hash(EC_NO_VERSION_FLAG) is None
 
 
 def test_easycrypt_unrecognised_config_yields_no_solvers():
@@ -666,9 +705,9 @@ def test_easycrypt_reports_axioms_in_scope_for_reconciliation(fixture_project):
 
 
 @pytest.mark.toolchain
-def test_easycrypt_config_format_matches_the_parser():
-    """Validates the SYNTHETIC config sample used by the parser test above."""
-    from zk_lab_core.backends.easycrypt import EasyCryptAdapter, parse_solvers
+def test_easycrypt_config_format_still_matches_the_parser():
+    """Guards the recorded sample against EasyCrypt changing its config format."""
+    from zk_lab_core.backends.easycrypt import EasyCryptAdapter, parse_git_hash, parse_solvers
 
     adapter = EasyCryptAdapter()
     require_toolchain(adapter)
@@ -677,6 +716,41 @@ def test_easycrypt_config_format_matches_the_parser():
         "no solver was parsed from real `easycrypt config` output. The parser's "
         "expected format is wrong; fix parse_solvers and the sample in this file "
         "rather than loosening the check."
+    )
+    assert parse_git_hash(result.output) is not None, (
+        "no git-hash line in real config output; EasyCrypt has no other version "
+        "identifier, so the toolchain pin would be unbuildable"
+    )
+
+
+@pytest.mark.toolchain
+def test_easycrypt_has_no_version_flag():
+    """Pins the observation the adapter is built on. If a future EasyCrypt grows
+    a --version, this fails and available() can be simplified."""
+    from zk_lab_core.backends.easycrypt import EasyCryptAdapter
+
+    adapter = EasyCryptAdapter()
+    require_toolchain(adapter)
+    assert "unknown option" in adapter.run([adapter.binary, "--version"]).output
+
+
+@pytest.mark.toolchain
+def test_easycrypt_compile_exits_zero_on_an_admitted_lemma(fixture_project):
+    """The observation that forces lexical admit detection.
+
+    EasyCrypt compiles an admitted proof silently: exit 0, no output at all, no
+    warning. Unlike Coq there is no assumption audit to fall back on, so this is
+    the whole of the available signal, and the record says so.
+    """
+    from zk_lab_core.backends.easycrypt import EasyCryptAdapter
+
+    adapter = EasyCryptAdapter(timeout_seconds=900)
+    require_toolchain(adapter)
+    project = fixture_project("easycrypt")
+    result = adapter.run([adapter.binary, "compile", str(project / "admitted.ec")])
+    assert result.returncode == 0, (
+        "if EasyCrypt has started reporting admits, use that instead of the "
+        "lexical scan and say so in the adapter docstring"
     )
 
 
