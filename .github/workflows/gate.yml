@@ -1,0 +1,65 @@
+# The gate. ruff, pytest, validate_claims. Nothing else yet; the proof and
+# citation gates arrive with later instructions.
+name: gate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Core holds no claims of its own, so an empty claims glob is expected here.
+  # A paper repository that copies this workflow MUST set this to 1, otherwise
+  # the claims step passes without validating anything and looks like a gate.
+  ZK_REQUIRE_CLAIMS: "0"
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: ruff
+        run: ruff check .
+
+      - name: pytest
+        run: pytest -q
+
+      - name: validate_claims
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(claims/**/*.yaml claims/**/*.yml)
+          if [ ${#files[@]} -eq 0 ]; then
+            if [ "${ZK_REQUIRE_CLAIMS}" = "1" ]; then
+              echo "::error::ZK_REQUIRE_CLAIMS=1 but no claim files matched claims/**/*.y{a,}ml."
+              echo "::error::A claims gate that validates nothing is not a gate."
+              exit 1
+            fi
+            echo "No claim files found. Expected in core, which holds no claims."
+            exit 0
+          fi
+          echo "Validating ${#files[@]} claim file(s):"
+          printf '  %s\n' "${files[@]}"
+          zk-validate-claims --root . "${files[@]}"
