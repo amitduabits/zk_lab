@@ -124,13 +124,16 @@ def allow_entry(**overrides) -> dict:
 # ==========================================================================
 
 
-def test_absent_toolchain_is_an_error_not_a_skip(lab, capsys):
+def test_absent_toolchain_is_an_error_not_a_skip(lab, tmp_path):
     claims = lab.claims(theorem(id="T-001", machine_checked=[check_record(toolchain=PINNED)]))
     adapter = FakeAdapter(version=None)
-    assert run(lab, claims, {"lean4": adapter}) != 0
-    output = capsys.readouterr().out
-    assert ERROR in output
-    assert "SKIP" not in output.upper().replace("SKIPPED", ""), "there is no SKIP"
+    report = tmp_path / "r.json"
+    assert run(lab, claims, {"lean4": adapter}, flags={"--report": report}) != 0
+    data = json.loads(report.read_text())
+    assert data["theorems"][0]["checks"][0]["status"] == ERROR
+    assert data["totals"] == {"PASS": 0, "FAIL": 0, "ERROR": 1}, (
+        "an absent toolchain must land in the ERROR column, not vanish from the totals"
+    )
     assert adapter.checked == [], "a check must not be attempted without its toolchain"
 
 
@@ -145,9 +148,13 @@ def test_toolchain_mismatch_is_an_error_and_the_check_is_not_run(lab, capsys):
     assert "4.10.0" in capsys.readouterr().out, "the record must name what was observed"
 
 
-def test_undeterminable_toolchain_is_an_error(lab):
+def test_undeterminable_toolchain_is_an_error(lab, capsys):
     claims = lab.claims(theorem(id="T-001", machine_checked=[check_record(toolchain=PINNED)]))
     assert run(lab, claims, {"lean4": FakeAdapter(toolchain=None)}) != 0
+    assert "could not determine" in capsys.readouterr().out, (
+        "not knowing which toolchain is installed is its own failure, and must not "
+        "be reported as though a version had been observed and disagreed"
+    )
 
 
 def test_adapter_that_raises_is_an_error_not_a_crash(lab, capsys):
@@ -217,11 +224,15 @@ def test_allowlist_entry_with_a_blank_justification_is_rejected(blank, lab):
     assert run(lab, claims, {}, flags={"--allowlist": allowlist}) != 0
 
 
-def test_malformed_allowlist_is_refused_rather_than_ignored(lab, tmp_path):
-    claims = lab.claims(theorem(id="T-001", status="supported", machine_checked=[]))
+def test_malformed_allowlist_is_refused_rather_than_ignored(lab, tmp_path, capsys):
+    """The claim here is `unsupported`, so it needs no allowlist entry and would
+    pass on its own. The only thing that can fail this run is the allowlist being
+    unreadable, which must be a refusal and not an empty allowlist."""
+    claims = lab.claims(theorem(id="T-001", status="unsupported", machine_checked=[]))
     path = tmp_path / "bad.yaml"
     path.write_text("allow: not-a-list\n", encoding="utf-8")
     assert run(lab, claims, {}, flags={"--allowlist": path}) != 0
+    assert "allow" in capsys.readouterr().out
 
 
 def test_allowlist_naming_an_unknown_claim_is_refused(lab):
@@ -488,12 +499,18 @@ def test_report_is_written_with_totals_and_every_check(lab, report_for):
         assert key in check
 
 
-def test_invalid_claims_are_refused_before_any_check_runs(lab):
+def test_invalid_claims_are_refused_before_any_check_runs(lab, capsys):
     """Checking proofs against claims that do not validate would report on a
-    shape nobody has agreed."""
-    claims = lab.claims(theorem(id="T-001", assumption=[], machine_checked=[]))
+    shape nobody has agreed.
+
+    The claim below is `unsupported` with a blank scope: nothing in the proof
+    rules touches it, so validation is the only thing that can stop this run.
+    """
+    claims = lab.claims(theorem(id="T-001", status="unsupported", scope="  ",
+                                machine_checked=[]))
     adapter = FakeAdapter()
     assert run(lab, claims, {"lean4": adapter}) != 0
+    assert "do not validate" in capsys.readouterr().out
     assert adapter.checked == []
 
 
@@ -512,11 +529,10 @@ def test_no_theorem_claims_at_all_exits_zero(lab):
 def test_live_coq_check_through_the_dispatcher(tmp_path, capsys):
     import shutil
 
-    from zk_lab_core.check_proofs import main
-
     from conftest import theorem as make_theorem
     from test_backends import FIXTURES, require_toolchain
     from zk_lab_core.backends.coq import CoqAdapter
+    from zk_lab_core.check_proofs import main
 
     adapter = CoqAdapter(timeout_seconds=300)
     require_toolchain(adapter)

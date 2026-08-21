@@ -39,11 +39,13 @@ class Mutation:
         Scoping matters beyond speed: if a runner mutation were caught only by a
         validator test, that would be a coincidence, not a gate.
         """
-        return (
-            "tests/test_run_experiment.py"
-            if self.module == "run_experiment.py"
-            else "tests/test_validate_claims.py"
-        )
+        return {
+            "run_experiment.py": "tests/test_run_experiment.py",
+            "check_proofs.py": "tests/test_check_proofs.py",
+            "backends/coq.py": "tests/test_backends.py",
+            "backends/lean4.py": "tests/test_backends.py",
+            "backends/easycrypt.py": "tests/test_backends.py",
+        }.get(self.module, "tests/test_validate_claims.py")
 
 
 MUTATIONS: tuple[Mutation, ...] = (
@@ -141,6 +143,43 @@ MUTATIONS: tuple[Mutation, ...] = (
              'if record.get("identity_hash")'),
     Mutation("refusals exit zero", "run_experiment.py",
              "EXIT_REFUSED = 1", "EXIT_REFUSED = 0"),
+    # --- proof dispatcher ---
+    Mutation("absent toolchain no longer an ERROR", "check_proofs.py",
+             "    if version is None:\n        result[\"reason\"] = (",
+             "    if False:\n        result[\"reason\"] = ("),
+    Mutation("toolchain mismatch ignored", "check_proofs.py",
+             "    if observed != record.toolchain:", "    if False:"),
+    Mutation("undeterminable toolchain ignored", "check_proofs.py",
+             "    if observed is None:\n        result[\"reason\"] = (",
+             "    if False:\n        result[\"reason\"] = ("),
+    Mutation("adapter exception escapes instead of becoming ERROR", "check_proofs.py",
+             "    try:\n        outcome = adapter.check(entry, record.target)\n"
+             "    except Exception as exc:",
+             "    if True:\n        outcome = adapter.check(entry, record.target)\n"
+             "    if False:\n        exc = None"),
+    Mutation("FAIL and ERROR no longer recorded as problems", "check_proofs.py",
+             "            if check[\"status\"] in (FAIL, ERROR):", "            if False:"),
+    Mutation("problems no longer exit non-zero", "check_proofs.py",
+             "EXIT_PROBLEMS = 1", "EXIT_PROBLEMS = 0"),
+    Mutation("supported theorem with no checks no longer needs the allowlist",
+             "check_proofs.py",
+             "        if not claim.machine_checked and claim.status == \"supported\":",
+             "        if False:"),
+    Mutation("expired allowlist entries accepted", "check_proofs.py",
+             "            elif allowed.expired(today):", "            elif False:"),
+    Mutation("malformed allowlist treated as empty", "check_proofs.py",
+             "    problems: list[str] = list(allowlist.problems)",
+             "    problems: list[str] = []"),
+    Mutation("--backend permitted in CI", "check_proofs.py",
+             "    if args.backend is not None and os.environ.get(\"CI\"):",
+             "    if False:"),
+    Mutation("easycrypt reconciliation disabled", "check_proofs.py",
+             "    if not undeclared and not unused:", "    if True:"),
+    Mutation("crosscheck in the same backend counts as corroboration",
+             "check_proofs.py",
+             "            and check[\"backend\"] not in primaries", "            and True"),
+    Mutation("claims validated no longer gate the proof run", "check_proofs.py",
+             "    if violations:", "    if False:"),
 )
 
 
