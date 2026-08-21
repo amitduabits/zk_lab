@@ -1,0 +1,13 @@
+# Line endings are decided here, not by whatever global git config a
+# contributor happens to have.
+#
+# This repository is edited on Windows and its gate runs on Linux. The workflow
+# contains bash heredocs, and the fixtures are proof-assistant sources that
+# lake, coqc and easycrypt read directly. CRLF in either of those is a real
+# failure, not a cosmetic one. Normalising to LF on commit and checking out LF
+# everywhere keeps both ends honest and keeps diffs readable.
+#
+# Without this file, a Windows clone with core.autocrlf=true puts CRLF on disk
+# while the committed blobs stay LF, and any tool reading the tree through a
+# Linux path reports every file in the repository as modified.
+* text=auto eol=lf
