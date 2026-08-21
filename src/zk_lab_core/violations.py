@@ -31,6 +31,23 @@ DEPENDENCY_CYCLE = "dependency-cycle"
 UNSUPPORTED_DEPENDENCY = "unsupported-dependency"
 MISSING_PATH = "missing-path"
 
+# --- experiment runner: the run must not start, or did not complete ----------
+NOT_A_GIT_REPO = "not-a-git-repo"
+DIRTY_TREE = "dirty-tree"
+CONFIG_INVALID = "config-invalid"
+SLUG_INVALID = "slug-invalid"
+SEED_INVALID = "seed-invalid"
+COMMAND_INVALID = "command-invalid"
+PARAMS_ABSENT = "params-absent"
+PARAMS_INCOMPLETE = "params-incomplete"
+PARAMS_INVALID = "params-invalid"
+DEP_PATH_MISSING = "dep-path-missing"
+DEP_NOT_A_CHECKOUT = "dep-not-a-checkout"
+COMMAND_FAILED = "command-failed"
+COMMAND_TIMEOUT = "command-timeout"
+METRICS_MISSING = "metrics-missing"
+METRICS_INVALID = "metrics-invalid"
+
 REGISTRY: dict[str, str] = {
     YAML_PARSE: "the file is not well-formed YAML",
     DOCUMENT_SHAPE: "the document is not a mapping with a 'claims' list",
@@ -49,6 +66,21 @@ REGISTRY: dict[str, str] = {
     DEPENDENCY_CYCLE: "the dependency graph contains a cycle",
     UNSUPPORTED_DEPENDENCY: "a supported claim depends on a claim that is not supported",
     MISSING_PATH: "a referenced path does not exist on disk",
+    NOT_A_GIT_REPO: "the root is not a git repository with a commit",
+    DIRTY_TREE: "the tree or a proof-system dependency has uncommitted changes",
+    CONFIG_INVALID: "the experiment config is unreadable or has unknown keys",
+    SLUG_INVALID: "'slug' is absent, empty, or uses characters that are not portable",
+    SEED_INVALID: "'seed' is present but is not an integer",
+    COMMAND_INVALID: "'command' is absent or is not a non-empty list of strings",
+    PARAMS_ABSENT: "the config carries no params block",
+    PARAMS_INCOMPLETE: "the params block omits one of the required parameters",
+    PARAMS_INVALID: "a required parameter is null, blank, or the wrong type",
+    DEP_PATH_MISSING: "a declared proof-system dependency path does not exist",
+    DEP_NOT_A_CHECKOUT: "a proof-system dependency is not a git checkout, so it cannot be pinned",
+    COMMAND_FAILED: "the experiment command exited non-zero",
+    COMMAND_TIMEOUT: "the experiment command exceeded its timeout",
+    METRICS_MISSING: "the experiment command left no metrics.json",
+    METRICS_INVALID: "metrics.json is not readable JSON",
 }
 
 

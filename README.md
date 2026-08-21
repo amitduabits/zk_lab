@@ -47,14 +47,60 @@ that a passing result never claims more than it established.
 | `zk-validate-claims` | Structural and dependency validation of claim files |
 | `zk-run-experiment`  | The single entry point for every experiment |
 
+## Run directories
+
+`zk-run-experiment` writes to `40-runs/<UTC-timestamp>-<slug>/`:
+
+| File | Contents |
+|---|---|
+| `manifest.json` | git SHA, dirty flag, UTC start and end, hostname, CPU model, RAM, invoking command, `params_hash`, seed and its origin, status |
+| `config.yaml` | the fully resolved config, defaults included |
+| `params.json` | the explicit parameter block, canonical JSON with sorted keys |
+| `deps.lock` | every installed python distribution, and the commit of every declared proof-system dependency |
+| `seed.txt` | the seed actually used |
+| `raw/` | `stdout.log`, `stderr.log`, and whatever the experiment writes |
+| `metrics.json` | written by the experiment. A run without it is a failed run. |
+
+`params_hash` is `sha256(params.json)` over the bytes on disk, so anyone can
+confirm it with `sha256sum params.json`.
+
+The runner refuses, and writes nothing at all, when the tree or any declared
+proof-system dependency has uncommitted changes, when the root is not a git
+repository with a commit, when the params block is absent or incomplete, or when
+a declared dependency is not a git checkout. `--allow-dirty` overrides the first
+of those and stamps a `DIRTY` file and a `DIRTY` manifest key into the run, so a
+dirty run cannot be mistaken for a clean one at a glance.
+
+Two invocations are the *same run* when the commit, the params, the seed, the
+resolved config and the dependency set all match. An identical run that already
+completed is not repeated; `--force` repeats it anyway. A run whose seed was
+generated rather than pinned never matches an earlier one, which is correct: it
+is not the same run.
+
 ## Layout
 
 ```
 src/zk_lab_core/     package
 tests/               one test per failure mode, each asserting a non-zero exit
+tools/               mutation_check.py -- proves the failure modes are gated
 schema.md            field-by-field documentation of the claim schema
 .github/workflows/   the gate
 ```
+
+### On testing the tests
+
+Every verifier rule is covered by a test that asserts both a non-zero exit and
+the *specific* violation code. `tools/mutation_check.py` disables each rule in
+turn and confirms the suite turns red; a mutation that survives means the suite
+would stay green with that rule switched off.
+
+Run it after adding or changing a rule:
+
+```sh
+python tools/mutation_check.py
+```
+
+It is not part of the gate. It is how you find out whether the gate is real.
 
 ## Development
 

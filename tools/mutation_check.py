@@ -32,6 +32,19 @@ class Mutation:
     old: str
     new: str
 
+    @property
+    def tests(self) -> str:
+        """Only the suite that is supposed to gate this rule.
+
+        Scoping matters beyond speed: if a runner mutation were caught only by a
+        validator test, that would be a coincidence, not a gate.
+        """
+        return (
+            "tests/test_run_experiment.py"
+            if self.module == "run_experiment.py"
+            else "tests/test_validate_claims.py"
+        )
+
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation("machine_checked presence rule disabled", "validate_claims.py",
@@ -69,6 +82,42 @@ MUTATIONS: tuple[Mutation, ...] = (
              "    return out\n\n\ndef _parser",
              "    out.append(Violation(V.MISSING_FIELD, 'x', 'x'))\n"
              "    return out\n\n\ndef _parser"),
+    # --- experiment runner ---
+    Mutation("dirty-tree refusal disabled", "run_experiment.py",
+             "if (tree_dirty or dep_dirty) and not allow_dirty:", "if False:"),
+    Mutation("dirty marker never stamped", "run_experiment.py",
+             "        self.dirty = bool(self.dirty_files or self.dep_dirty)",
+             "        self.dirty = False"),
+    Mutation("required-params check disabled", "run_experiment.py",
+             "    missing = [key for key in REQUIRED_PARAMS if key not in params]",
+             "    missing = []"),
+    Mutation("params value checks disabled", "run_experiment.py",
+             "    for key in REQUIRED_PARAMS:\n        value = params[key]",
+             "    for key in ():\n        value = params[key]"),
+    Mutation("params hash not order-independent", "run_experiment.py",
+             "json.dumps(params, sort_keys=True, indent=2, ensure_ascii=False)",
+             "json.dumps(params, sort_keys=False, indent=2, ensure_ascii=False)"),
+    Mutation("params hash decoupled from the file written", "run_experiment.py",
+             "params_hash=_sha256(params_bytes),", 'params_hash=_sha256(b"constant"),'),
+    Mutation("metrics.json requirement disabled", "run_experiment.py",
+             "    metrics = run_dir / \"metrics.json\"\n    if failure is None:",
+             "    metrics = run_dir / \"metrics.json\"\n    if False:"),
+    Mutation("non-zero command treated as success", "run_experiment.py",
+             "        if completed.returncode != 0:", "        if False:"),
+    Mutation("git repository requirement disabled", "run_experiment.py",
+             "    if probe.returncode != 0:\n        raise Refusal(",
+             "    if False:\n        raise Refusal("),
+    Mutation("dependency git-checkout requirement disabled", "run_experiment.py",
+             "        if sha.returncode != 0:", "        if False:"),
+    Mutation("dry run writes anyway", "run_experiment.py",
+             "    if args.dry_run:\n        print(", "    if False:\n        print("),
+    Mutation("idempotence disabled", "run_experiment.py",
+             "    if plan.repeat_of and not args.force:", "    if False:"),
+    Mutation("failed runs counted as completed repeats", "run_experiment.py",
+             'if record.get("status") == "complete" and record.get("identity_hash")',
+             'if record.get("identity_hash")'),
+    Mutation("refusals exit zero", "run_experiment.py",
+             "EXIT_REFUSED = 1", "EXIT_REFUSED = 0"),
 )
 
 
@@ -83,7 +132,8 @@ def run_one(mutation: Mutation, work: Path) -> tuple[bool, str]:
         return False, "mutation pattern not found; this file is stale"
     target.write_text(text.replace(mutation.old, mutation.new, 1), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"],
+        [sys.executable, "-m", "pytest", "-q", "-x", "--no-header",
+         "-p", "no:cacheprovider", mutation.tests],
         cwd=work,
         capture_output=True,
         text=True,
