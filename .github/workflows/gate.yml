@@ -107,6 +107,10 @@ jobs:
       # toolchain field against what these versions actually produce, so a pin
       # edited here without the claims being updated shows up as ERROR rather
       # than as a silently different check.
+      # One source of truth for the pins. check_proofs compares a claim's
+      # toolchain field against what these versions actually produce, so a pin
+      # edited here without the claims being updated shows up as ERROR rather
+      # than as a silently different check.
       - name: Read pinned versions
         shell: bash
         run: |
@@ -116,14 +120,13 @@ jobs:
           pins = yaml.safe_load(open("toolchains.yaml"))
           print(f"LEAN_TOOLCHAIN={pins['lean4']['toolchain']}")
           print(f"LEAN_EXPECT={pins['lean4']['expect_version']}")
-          print(f"COQ_VERSION={pins['coq']['version']}")
           print(f"COQ_EXPECT={pins['coq']['expect_version']}")
           print(f"EC_REV={pins['easycrypt']['rev']}")
           print(f"EC_GIT={pins['easycrypt']['git']}")
           print(f"EC_EXPECT={pins['easycrypt']['expect_version']}")
+          print(f"OCAML_VERSION={pins['easycrypt']['ocaml']}")
           print(f"WHY3_VERSION={pins['easycrypt']['why3']}")
-          solvers = pins["easycrypt"]["solvers"]
-          print("SOLVER_PACKAGES=" + " ".join(f"{k}.{v}" for k, v in sorted(solvers.items())))
+          print("EC_SOLVERS=" + ",".join(pins["easycrypt"]["solvers"]))
           PY
 
       - name: Cache elan and Lean toolchain
@@ -148,54 +151,95 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Provision Coq and EasyCrypt
+      - name: Provision Coq, OCaml, why3, solvers and EasyCrypt
         shell: bash
         run: |
           set -euo pipefail
+          export OPAMYES=1
           sudo apt-get update
-          sudo apt-get install -y opam m4 pkg-config libgmp-dev python3-pip
-          if [ ! -d "$HOME/.opam/default" ]; then
-            opam init --bare --disable-sandboxing -y
-            opam switch create default 4.14.1 -y
+          # coq and z3 come from the image and are asserted, not pinned; see
+          # toolchains.yaml. libmpfr-dev is not optional: EasyCrypt pulls in
+          # bitwuzla-cxx, and opam refuses to build it without mpfr headers.
+          sudo apt-get install -y \
+            coq z3 opam m4 pkg-config libgmp-dev libpcre3-dev zlib1g-dev libmpfr-dev
+          if [ ! -d "$HOME/.opam/ec" ]; then
+            opam init --bare --disable-sandboxing -y --no-setup
+            opam switch create ec "ocaml-base-compiler.${OCAML_VERSION}"
           fi
-          eval "$(opam env --switch=default)"
-          opam install -y "coq.${COQ_VERSION}" "why3.${WHY3_VERSION}" ${SOLVER_PACKAGES}
+          eval "$(opam env --switch=ec --set-switch)"
+          # Without this, opam stops at an interactive prompt for system
+          # packages even with OPAMYES set, and the install silently does not
+          # happen.
+          opam option depext-run-installs=true
+          opam install -y "why3.${WHY3_VERSION}" alt-ergo
           if ! command -v easycrypt >/dev/null; then
-            opam pin add -y -n easycrypt "${EC_GIT}#${EC_REV}"
+            # Pinned from a checkout rather than a git+url pin: this is the form
+            # that was actually exercised.
+            rm -rf "$RUNNER_TEMP/easycrypt"
+            git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" "$RUNNER_TEMP/easycrypt"
+            opam pin add -y -n easycrypt "$RUNNER_TEMP/easycrypt"
             opam install -y easycrypt
           fi
           easycrypt why3config
-          echo "$HOME/.opam/default/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.opam/ec/bin" >> "$GITHUB_PATH"
 
       # Provisioning "succeeding" while leaving the wrong version behind is the
       # failure mode this step exists for. Nothing after it runs unless all
       # three assistants are present AND are the versions toolchains.yaml names.
+      #
+      # The checks go through the adapters rather than through bare --version
+      # calls. Two reasons, both learned by running the toolchains: elan's shims
+      # exit 0 when they fail, so a shell check on exit status proves nothing;
+      # and EasyCrypt has no --version flag at all, so the obvious command does
+      # not exist. The adapters already know how to ask each assistant properly,
+      # and using them here means CI verifies the same code path check_proofs
+      # will use rather than a parallel one that can drift.
       - name: Verify every assistant is present at its pinned version
         shell: bash
         run: |
           set -euo pipefail
-          fail=0
-          check () {
-            local name="$1" got="$2" want="$3"
-            if [ -z "$got" ]; then
-              echo "::error::$name is not installed"; fail=1; return
-            fi
-            if [ "$got" != "$want" ]; then
-              echo "::error::$name is $got but toolchains.yaml pins $want"; fail=1; return
-            fi
-            echo "$name $got"
-          }
-          check lean4     "$(lean --version 2>/dev/null | grep -oP 'version \K[0-9.]+' || true)" "${LEAN_EXPECT}"
-          check coq       "$(coqc --version 2>/dev/null | grep -oP 'version \K[0-9.]+' || true)" "${COQ_EXPECT}"
-          check easycrypt "$(easycrypt --version 2>/dev/null | grep -oP '[0-9]+\.[0-9]+' | head -1 || true)" "${EC_EXPECT}"
-          [ "$fail" -eq 0 ] || exit 1
           python - <<'PY'
-          import sys
+          import os, sys
           from zk_lab_core.backends import load_all
-          missing = [n for n, cls in load_all().items() if cls().available() is None]
-          if missing:
-              sys.exit(f"::error::adapters report these assistants absent: {', '.join(missing)}")
-          print("every adapter can see its assistant")
+
+          expected = {
+              "lean4": os.environ["LEAN_EXPECT"],
+              "coq": os.environ["COQ_EXPECT"],
+              "easycrypt": os.environ["EC_EXPECT"],
+          }
+          problems = []
+          for name, cls in sorted(load_all().items()):
+              got = cls().available()
+              if got is None:
+                  problems.append(f"{name}: adapter reports it is not installed")
+              elif got != expected[name]:
+                  problems.append(f"{name}: adapter sees {got!r}, toolchains.yaml pins {expected[name]!r}")
+              else:
+                  print(f"{name} {got}")
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          PY
+
+      # The EasyCrypt solver set is part of what a claim pins, so a runner whose
+      # provers differ must fail here rather than produce results attributed to
+      # a solver set nobody exercised.
+      - name: Verify the EasyCrypt solver set
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys
+          from zk_lab_core.backends.easycrypt import EasyCryptAdapter, parse_solvers
+
+          adapter = EasyCryptAdapter()
+          observed = parse_solvers(adapter.run([adapter.binary, "config"]).output)
+          expected = tuple(sorted(os.environ["EC_SOLVERS"].split(",")))
+          if observed != expected:
+              print(f"::error::solver set differs. toolchains.yaml: {expected}")
+              print(f"::error::runner: {observed}")
+              sys.exit(1)
+          print("solvers:", ", ".join(observed))
           PY
 
       # require_toolchain turns a skip into a failure whenever CI is set, so a

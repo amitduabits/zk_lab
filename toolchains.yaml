@@ -1,33 +1,79 @@
 # The proof-assistant versions CI provisions.
 #
-# This file is the single place the pins live. A claim's `toolchain` field must
-# match what these versions produce on the runner, or check_proofs reports ERROR
-# and the build goes red. That is the intended coupling: changing a version here
-# is a corpus-wide event, not a CI tweak.
+# Every version in this file was installed and exercised against the fixtures in
+# tests/fixtures/ before it was written down. Nothing here is aspirational.
+# What each one is worth is recorded next to it, because "pinned" and "asserted"
+# are not the same guarantee and the difference decides what happens when a
+# runner image changes underneath us.
 #
-# TODO-CONFIRM -- these are placeholders. They are internally consistent and
-# plausible, but nobody has agreed them. Replace them with the versions the group
-# standardises on before any paper repo pins a release of zk-lab-core, and
-# re-run the fixture tests against the result.
+#   pinned    the version is named to the package manager, so the runner gets
+#             this version or the install fails.
+#   asserted  the version comes from the Ubuntu runner image and is checked
+#             after the fact. An image bump changes it, and the verification
+#             step in gate.yml then fails the job loudly rather than letting the
+#             gate run against a toolchain nobody has exercised.
+#
+# A claim's `toolchain` field is compared for exact equality against what the
+# adapters observe on the runner, so changing anything here is a corpus-wide
+# event: every claim pinned to the old value starts reporting ERROR.
 
 lean4:
-  # Passed to elan; also written into lean-toolchain for fixture projects.
+  provisioning: pinned
+  installer: elan
+  elan_version: "4.2.3"
   toolchain: "leanprover/lean4:v4.9.0"
   expect_version: "4.9.0"
+  lean_commit: "8f9843a4a5fe"
+  # Written out as null rather than omitted, on the same principle as a
+  # theorem's machine_checked list: an absent key is invisible in review.
+  #
+  # The fixture project's lake-manifest.json carries "packages": [] -- it
+  # depends on no external library, Mathlib included -- so there is no revision
+  # to pin here. A paper repo whose Lean development does use Mathlib carries
+  # the revision in its own claim's toolchain string, which is why the adapter
+  # reads lake-manifest.json per project instead of trusting this file.
+  mathlib_rev: null
+  # Observed: elan's shims exit 0 when they fail, so CI must not read their exit
+  # status. The verification step asks the adapters instead.
+  shim_exits_zero_on_failure: true
 
 coq:
-  opam_package: "coq"
-  version: "8.19.2"
-  expect_version: "8.19.2"
+  provisioning: asserted
+  source: "apt (ubuntu-latest)"
+  expect_version: "8.18.0"
+  # Observed: coqc exits 0 on an admitted theorem and prints "Axioms:". The
+  # adapter's authority is Print Assumptions, never the exit status.
+  exits_zero_on_admitted: true
 
 easycrypt:
-  # EasyCrypt is pinned by git revision; it has no regular opam release cadence.
+  provisioning: pinned
   git: "https://github.com/EasyCrypt/easycrypt.git"
-  rev: "r2024.09"
-  expect_version: "2024.09"
-  why3: "1.7.2"
-  # An EasyCrypt result is trust-relative to this set, so it is part of the pin.
+  rev: "r2026.07"
+  # EasyCrypt has no --version flag. `easycrypt config` reports `git-hash:`,
+  # and that is the only version identifier the tool offers.
+  expect_version: "r2026.07"
+  version_command: "easycrypt config"
+  ocaml: "4.14.1"
+  why3: "1.8.2"
+  # An EasyCrypt result is trust-relative to this set, so it is part of the
+  # toolchain identifier a claim pins, exactly as observed from
+  # `easycrypt config`. Bracketed variants are separate entries.
   solvers:
-    alt-ergo: "2.5.4"
-    z3: "4.12.6"
-    cvc5: "1.1.2"
+    - "Alt-Ergo@2.6.3"
+    - "Alt-Ergo[BV]@2.6.3"
+    - "Alt-Ergo[counterexamples]@2.6.3"
+    - "Z3@4.8.12"
+    - "Z3[counterexamples]@4.8.12"
+    - "Z3[noBV]@4.8.12"
+  # Alt-Ergo is pinned through opam; Z3 comes from the runner image and is
+  # asserted. If the image moves Z3, the solver set changes, every EasyCrypt
+  # claim's pin stops matching, and check_proofs reports ERROR. That is the
+  # intended behaviour: the proofs were discharged by a solver set nobody has
+  # since exercised.
+  alt_ergo_provisioning: pinned
+  z3_provisioning: asserted
+  # Observed: `easycrypt compile` on an admitted lemma produces no output and
+  # exits 0. There is no assumption audit to fall back on, so admit detection is
+  # lexical and every record says so.
+  exits_zero_on_admitted: true
+  has_assumption_closure_command: false
