@@ -1,5 +1,11 @@
-# The gate. ruff, pytest, validate_claims. Nothing else yet; the proof and
-# citation gates arrive with later instructions.
+# The gate.
+#
+# Two jobs, and the split is deliberate. `gate` is fast and runs on every push.
+# `proofs` provisions three proof assistants and is slow, so it is a separate
+# job -- but it is not optional, and nothing in this file lets it be skipped,
+# soft-failed, or narrowed. If a toolchain will not install, the job fails.
+# Running the proof gate with fewer backends than the claims declare would
+# report a green build for checks that never happened.
 name: gate
 
 on:
@@ -16,7 +22,8 @@ concurrency:
 env:
   # Core holds no claims of its own, so an empty claims glob is expected here.
   # A paper repository that copies this workflow MUST set this to 1, otherwise
-  # the claims step passes without validating anything and looks like a gate.
+  # the claims and proof steps pass without checking anything and look like a
+  # gate.
   ZK_REQUIRE_CLAIMS: "0"
 
 jobs:
@@ -42,8 +49,24 @@ jobs:
       - name: ruff
         run: ruff check .
 
+      # The toolchain-marked tests run in the `proofs` job, which has the
+      # assistants. This step proves the two selections partition the suite, so
+      # a test cannot fall between them and go unrun in both.
+      - name: every test belongs to exactly one job
+        shell: bash
+        run: |
+          set -euo pipefail
+          all=$(pytest --collect-only -q -p no:cacheprovider | grep -c '::' || true)
+          fast=$(pytest --collect-only -q -m 'not toolchain' -p no:cacheprovider | grep -c '::' || true)
+          slow=$(pytest --collect-only -q -m 'toolchain' -p no:cacheprovider | grep -c '::' || true)
+          echo "collected=$all fast=$fast slow=$slow"
+          if [ "$((fast + slow))" -ne "$all" ]; then
+            echo "::error::$all tests collected but $fast + $slow are selected by the two jobs"
+            exit 1
+          fi
+
       - name: pytest
-        run: pytest -q
+        run: pytest -q -m 'not toolchain'
 
       - name: validate_claims
         shell: bash
@@ -63,3 +86,144 @@ jobs:
           echo "Validating ${#files[@]} claim file(s):"
           printf '  %s\n' "${files[@]}"
           zk-validate-claims --root . "${files[@]}"
+
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      # One source of truth for the pins. check_proofs compares a claim's
+      # toolchain field against what these versions actually produce, so a pin
+      # edited here without the claims being updated shows up as ERROR rather
+      # than as a silently different check.
+      - name: Read pinned versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY' >> "$GITHUB_ENV"
+          import yaml
+          pins = yaml.safe_load(open("toolchains.yaml"))
+          print(f"LEAN_TOOLCHAIN={pins['lean4']['toolchain']}")
+          print(f"LEAN_EXPECT={pins['lean4']['expect_version']}")
+          print(f"COQ_VERSION={pins['coq']['version']}")
+          print(f"COQ_EXPECT={pins['coq']['expect_version']}")
+          print(f"EC_REV={pins['easycrypt']['rev']}")
+          print(f"EC_GIT={pins['easycrypt']['git']}")
+          print(f"EC_EXPECT={pins['easycrypt']['expect_version']}")
+          print(f"WHY3_VERSION={pins['easycrypt']['why3']}")
+          solvers = pins["easycrypt"]["solvers"]
+          print("SOLVER_PACKAGES=" + " ".join(f"{k}.{v}" for k, v in sorted(solvers.items())))
+          PY
+
+      - name: Cache elan and Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('toolchains.yaml') }}
+
+      - name: Cache opam switch
+        uses: actions/cache@v4
+        with:
+          path: ~/.opam
+          key: opam-${{ runner.os }}-${{ hashFiles('toolchains.yaml') }}
+
+      - name: Provision Lean 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.elan/bin/lean" ]; then
+            curl -sSfL https://elan.lean-lang.org/elan-init.sh \
+              | sh -s -- -y --default-toolchain "${LEAN_TOOLCHAIN}"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Provision Coq and EasyCrypt
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y opam m4 pkg-config libgmp-dev python3-pip
+          if [ ! -d "$HOME/.opam/default" ]; then
+            opam init --bare --disable-sandboxing -y
+            opam switch create default 4.14.1 -y
+          fi
+          eval "$(opam env --switch=default)"
+          opam install -y "coq.${COQ_VERSION}" "why3.${WHY3_VERSION}" ${SOLVER_PACKAGES}
+          if ! command -v easycrypt >/dev/null; then
+            opam pin add -y -n easycrypt "${EC_GIT}#${EC_REV}"
+            opam install -y easycrypt
+          fi
+          easycrypt why3config
+          echo "$HOME/.opam/default/bin" >> "$GITHUB_PATH"
+
+      # Provisioning "succeeding" while leaving the wrong version behind is the
+      # failure mode this step exists for. Nothing after it runs unless all
+      # three assistants are present AND are the versions toolchains.yaml names.
+      - name: Verify every assistant is present at its pinned version
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+          check () {
+            local name="$1" got="$2" want="$3"
+            if [ -z "$got" ]; then
+              echo "::error::$name is not installed"; fail=1; return
+            fi
+            if [ "$got" != "$want" ]; then
+              echo "::error::$name is $got but toolchains.yaml pins $want"; fail=1; return
+            fi
+            echo "$name $got"
+          }
+          check lean4     "$(lean --version 2>/dev/null | grep -oP 'version \K[0-9.]+' || true)" "${LEAN_EXPECT}"
+          check coq       "$(coqc --version 2>/dev/null | grep -oP 'version \K[0-9.]+' || true)" "${COQ_EXPECT}"
+          check easycrypt "$(easycrypt --version 2>/dev/null | grep -oP '[0-9]+\.[0-9]+' | head -1 || true)" "${EC_EXPECT}"
+          [ "$fail" -eq 0 ] || exit 1
+          python - <<'PY'
+          import sys
+          from zk_lab_core.backends import load_all
+          missing = [n for n, cls in load_all().items() if cls().available() is None]
+          if missing:
+              sys.exit(f"::error::adapters report these assistants absent: {', '.join(missing)}")
+          print("every adapter can see its assistant")
+          PY
+
+      # require_toolchain turns a skip into a failure whenever CI is set, so a
+      # fixture test that would have skipped here fails the job instead.
+      - name: Backend fixture tests
+        run: pytest -q -m toolchain
+
+      - name: check_proofs
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(claims/**/*.yaml claims/**/*.yml)
+          if [ ${#files[@]} -eq 0 ]; then
+            if [ "${ZK_REQUIRE_CLAIMS}" = "1" ]; then
+              echo "::error::ZK_REQUIRE_CLAIMS=1 but no claim files matched."
+              echo "::error::A proof gate with nothing to check is not a gate."
+              exit 1
+            fi
+            echo "No claim files found. Expected in core, which holds no claims."
+            exit 0
+          fi
+          zk-check-proofs --root . --claims "${files[@]}" --report proofs_report.json
+
+      - name: Upload proofs_report.json
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofs-report
+          path: proofs_report.json
+          if-no-files-found: ignore

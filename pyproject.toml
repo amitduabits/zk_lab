@@ -26,6 +26,7 @@ dev = [
 [project.scripts]
 zk-validate-claims = "zk_lab_core.validate_claims:cli"
 zk-run-experiment = "zk_lab_core.run_experiment:cli"
+zk-check-proofs = "zk_lab_core.check_proofs:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]

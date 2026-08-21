@@ -46,6 +46,7 @@ that a passing result never claims more than it established.
 |---|---|
 | `zk-validate-claims` | Structural and dependency validation of claim files |
 | `zk-run-experiment`  | The single entry point for every experiment |
+| `zk-check-proofs`    | Runs every declared machine check, in every declared assistant |
 
 ## Run directories
 
@@ -77,14 +78,85 @@ completed is not repeated; `--force` repeats it anyway. A run whose seed was
 generated rather than pinned never matches an earlier one, which is correct: it
 is not the same run.
 
+## Proof checking
+
+`zk-check-proofs` runs the check records on every theorem claim, dispatching to
+Lean 4, Coq or EasyCrypt. The rules are fail-closed and are not negotiable:
+
+- An absent toolchain is **ERROR**, never SKIP. There is no SKIP in this package.
+- A toolchain that is not the one the claim pins is **ERROR**, and the check does
+  not run. A proof that checked under a different Mathlib is a different proof.
+- A timeout is ERROR. An adapter that raises is ERROR. Anything undetermined is
+  ERROR.
+- Any FAIL or ERROR exits non-zero.
+- `--backend` narrows the run for local work and is **refused when `CI` is set**,
+  so the gate cannot be narrowed where it matters. A narrowed local run stamps
+  `partial_run: true` into its report.
+
+A `supported` theorem with no check records FAILs unless its id appears in
+`unformalized_allowlist.yaml` with a justification, an owner, and an expiry date:
+
+```yaml
+allow:
+  - id: T-014
+    justification: >-
+      The paper proof was reviewed by two group members on 2026-08-01.
+      Formalisation is scheduled before the camera-ready.
+    owner: amit
+    added: 2026-08-01
+    expires: 2026-12-31
+```
+
+Expired entries FAIL. Entries naming no claim FAIL. A malformed allowlist is a
+refusal, not an empty allowlist, because the difference between the two is a
+typo.
+
+`toolchains.yaml` holds the pinned versions CI provisions, in one place, so a
+version change is a corpus-wide event rather than a CI tweak.
+
+### Cross-checking
+
+Each theorem is reported as `UNFORMALIZED`, `SINGLE`, or `CROSSCHECKED`, where
+CROSSCHECKED needs a passing primary plus a passing crosscheck in a **different**
+assistant: two runs of the same one share its bugs. This is reported into
+`proofs_report.json` and never gated on. How much corroboration a theorem
+deserves is a judgement about that theorem, and this repository has no business
+making it.
+
+### What the EasyCrypt backend does and does not establish
+
+EasyCrypt has no analogue of Coq's `Print Assumptions` or Lean's
+`#print axioms`. There is no command that computes the transitive axiom closure
+of a named lemma, so "unproved axioms reachable from the target" cannot be
+checked as such, and this repository does not pretend to.
+
+The rule here is reconciliation instead. In EasyCrypt an `axiom` is how a
+cryptographic assumption is *stated*, not a hole in the trust chain, so failing
+on any axiom in scope would fail every sound development. The adapter enumerates
+the axioms it can see, and the dispatcher compares that list against the claim's
+own `assumption` field: an axiom the claim does not declare is a FAIL, and a
+declared assumption with no axiom behind it is a FAIL too.
+
+The enumeration is file-scope -- the entry plus local `.ec` files reachable from
+its `require` lines -- and every record says so in
+`evidence["axiom_scope"]`. A PASS from this backend never claims a closure it did
+not compute.
+
+An EasyCrypt result is also trust-relative to the SMT solvers that discharged it,
+and EasyCrypt does not report which solvers ran for a given goal. The record
+carries the *configured* solver set, under that name.
+
 ## Layout
 
 ```
-src/zk_lab_core/     package
-tests/               one test per failure mode, each asserting a non-zero exit
-tools/               mutation_check.py -- proves the failure modes are gated
-schema.md            field-by-field documentation of the claim schema
-.github/workflows/   the gate
+src/zk_lab_core/          package
+src/zk_lab_core/backends/ one adapter per proof assistant; they shell out
+tests/                    one test per failure mode, each asserting a non-zero exit
+tests/fixtures/           a PASS/FAIL pair per assistant, run by the CI proof job
+tools/                    mutation_check.py -- proves the failure modes are gated
+schema.md                 field-by-field documentation of the claim schema
+toolchains.yaml           the pinned assistant versions CI provisions
+.github/workflows/        the gate
 ```
 
 ### On testing the tests

@@ -1,0 +1,33 @@
+# The proof-assistant versions CI provisions.
+#
+# This file is the single place the pins live. A claim's `toolchain` field must
+# match what these versions produce on the runner, or check_proofs reports ERROR
+# and the build goes red. That is the intended coupling: changing a version here
+# is a corpus-wide event, not a CI tweak.
+#
+# TODO-CONFIRM -- these are placeholders. They are internally consistent and
+# plausible, but nobody has agreed them. Replace them with the versions the group
+# standardises on before any paper repo pins a release of zk-lab-core, and
+# re-run the fixture tests against the result.
+
+lean4:
+  # Passed to elan; also written into lean-toolchain for fixture projects.
+  toolchain: "leanprover/lean4:v4.9.0"
+  expect_version: "4.9.0"
+
+coq:
+  opam_package: "coq"
+  version: "8.19.2"
+  expect_version: "8.19.2"
+
+easycrypt:
+  # EasyCrypt is pinned by git revision; it has no regular opam release cadence.
+  git: "https://github.com/EasyCrypt/easycrypt.git"
+  rev: "r2024.09"
+  expect_version: "2024.09"
+  why3: "1.7.2"
+  # An EasyCrypt result is trust-relative to this set, so it is part of the pin.
+  solvers:
+    alt-ergo: "2.5.4"
+    z3: "4.12.6"
+    cvc5: "1.1.2"
