@@ -184,11 +184,26 @@ jobs:
           # happen.
           opam option depext-run-installs=true
           opam install -y "why3.${WHY3_VERSION}" "alt-ergo.${ALT_ERGO_VERSION}"
+          # The clone and the commit check sit OUTSIDE the install guard below,
+          # deliberately. EC_REV is a tag, and a tag is a mutable ref; the commit
+          # is the only identifier that fixes the code. Nothing downstream can
+          # check it -- the built binary reports `git-hash: r2026.07`, the tag
+          # name, so the adapter, the claim pins and proofs_report.json would all
+          # read identically against different source. And on a warm run the opam
+          # cache supplies the binary and the guard's body never executes, so a
+          # check placed inside it would pass silently for however long the cache
+          # survived. A tag that moves must fail the run it moves under. The cost
+          # is a shallow clone, a few seconds, on every proofs run.
+          rm -rf "$RUNNER_TEMP/easycrypt"
+          git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" "$RUNNER_TEMP/easycrypt"
+          ec_commit=$(git -C "$RUNNER_TEMP/easycrypt" rev-parse HEAD)
+          python -m zk_lab_core.toolchains --check-easycrypt-commit "${ec_commit}"
           if ! command -v easycrypt >/dev/null; then
             # Pinned from a checkout rather than a git+url pin: this is the form
-            # that was actually exercised.
-            rm -rf "$RUNNER_TEMP/easycrypt"
-            git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" "$RUNNER_TEMP/easycrypt"
+            # that was actually exercised. opam records it as
+            # git+file://$RUNNER_TEMP/easycrypt#HEAD, where HEAD is this detached
+            # checkout at the commit verified above. #HEAD is resolved locally
+            # and never consults upstream, so it does not widen the pin.
             opam pin add -y -n easycrypt "$RUNNER_TEMP/easycrypt"
             opam install -y easycrypt
           fi

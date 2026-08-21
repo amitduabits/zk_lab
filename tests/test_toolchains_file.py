@@ -14,6 +14,8 @@ import pytest
 import yaml
 
 from zk_lab_core.schema import BACKENDS
+from zk_lab_core.toolchains import easycrypt_commit_problems
+from zk_lab_core.toolchains import main as toolchains_main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLCHAINS = REPO_ROOT / "toolchains.yaml"
@@ -74,6 +76,46 @@ def test_easycrypt_pins_its_solver_set_exactly_as_the_tool_reports_it(pins):
     )
 
 
+def test_easycrypt_records_the_commit_its_tag_resolved_to(pins):
+    """`rev` names a tag, and a tag is a mutable ref.
+
+    Nothing else in the system records which code was built. opam installs it as
+    `easycrypt.~dev`; `easycrypt config` reports `git-hash: r2026.07`, the tag
+    name again, embedded at build time. Observed in the cold-path log for
+    31f2a3b:
+
+        warning: refs/tags/r2026.07 5f617204... is not a commit!
+        Note: switching to 'ad94f3fcbec39332c5c531f91ad64f8d4c7365fb'.
+        easycrypt is now pinned to git+file:///...#HEAD (version ~dev)
+
+    ad94f3f appeared in no artifact of the check. Upstream confirms the pairing
+    (`git ls-remote ... refs/tags/r2026.07^{}`), and confirms the shape of the
+    hazard: 5f61720 is the annotated tag object, ad94f3f the commit it peels to,
+    and `git tag -f` can repoint the first at different code while every version
+    string in this repository still reads r2026.07.
+    """
+    commit = pins["easycrypt"].get("rev_commit")
+    assert isinstance(commit, str), (
+        "easycrypt is provisioned from a tag, so the commit that tag resolved "
+        "to must be recorded here; nothing else in the system holds it"
+    )
+    assert re.fullmatch(r"[0-9a-f]{40}", commit), (
+        f"rev_commit must be a full 40-character lowercase sha, not {commit!r}: "
+        "it is compared for equality against `git rev-parse HEAD`, which prints "
+        "one, and an abbreviation would never match"
+    )
+
+
+def test_a_provisioning_marked_pinned_is_actually_pinned(pins):
+    """`pinned` means the install fails unless it gets this exact thing. A tag
+    alone does not deliver that, which is why rev_commit exists: with the commit
+    recorded and checked, `pinned` is honest again."""
+    if pins["easycrypt"]["provisioning"] == "pinned":
+        assert pins["easycrypt"].get("rev_commit"), (
+            "easycrypt claims to be pinned but names only a mutable ref"
+        )
+
+
 def test_no_placeholders_remain(pins):
     """The TODO-CONFIRM banner was removed once every value was verified. If a
     placeholder ever comes back, so must the banner."""
@@ -126,6 +168,121 @@ def test_gate_provisions_the_versions_toolchains_yaml_names(pins, workflow_text)
     assert "LEAN_TOOLCHAIN" in workflow_text
     assert "OCAML_VERSION" in workflow_text
     assert "WHY3_VERSION" in workflow_text
+
+
+# --------------------------------------------------------------------------
+# The EasyCrypt source is named by a tag; only a commit fixes the code
+# --------------------------------------------------------------------------
+
+
+def _at(workflow_text: str, needle: str) -> int:
+    at = workflow_text.find(needle)
+    assert at != -1, f"not in gate.yml: {needle}"
+    return at
+
+
+CHECKER = "python -m zk_lab_core.toolchains --check-easycrypt-commit"
+
+
+def test_gate_verifies_the_commit_the_easycrypt_tag_resolved_to(workflow_text):
+    """Between cloning the tag and building it, the workflow must check what the
+    tag actually resolved to. Nothing downstream can: the built binary only
+    knows the tag name."""
+    cloned = _at(workflow_text, 'git clone --depth 1 --branch "${EC_REV}"')
+    read = _at(workflow_text, "rev-parse HEAD")
+    checked = _at(workflow_text, CHECKER)
+    built = _at(workflow_text, "opam pin add -y -n easycrypt")
+    assert cloned < read < checked < built, (
+        "the commit must be read from the clone and checked before anything is "
+        f"built from it (clone={cloned} read={read} check={checked} build={built})"
+    )
+
+
+def test_the_easycrypt_commit_is_checked_on_warm_runs_too(workflow_text):
+    """The build is guarded by `command -v easycrypt`, so on a cache hit nothing
+    inside that guard runs. A commit check placed inside it would verify the pin
+    only on cold rebuilds -- and a moved tag would pass unnoticed until the next
+    unrelated edit busted the cache, weeks later."""
+    assert _at(workflow_text, CHECKER) < _at(workflow_text, "if ! command -v easycrypt"), (
+        "the commit check sits inside the install guard, so a warm run skips it"
+    )
+
+
+def test_a_moved_easycrypt_tag_fails_the_job(workflow_text):
+    """The checker exits non-zero, and the step must let that fail the job."""
+    line = next(ln for ln in workflow_text.splitlines() if CHECKER in ln)
+    for swallow in ("|| true", "|| :", "continue-on-error", "&& true"):
+        assert swallow not in line, f"the commit check cannot fail the step: {line.strip()}"
+    step = workflow_text[: _at(workflow_text, CHECKER)].rsplit("shell: bash", 1)[1]
+    assert "set -euo pipefail" in step, "the step does not abort on a failing command"
+
+
+def test_the_commit_check_is_code_with_tests_not_a_line_of_shell(workflow_text):
+    """A shell comparison would work and nothing would gate its deletion: the
+    workflow tests read gate.yml, they do not run it. Routing through the
+    package puts the rule where the mutation harness can switch it off."""
+    assert CHECKER in workflow_text
+    assert 'rev-parse HEAD" ]' not in workflow_text
+    assert "EC_REV_COMMIT" not in workflow_text, (
+        "an env copy of the pin can drift from toolchains.yaml; the checker "
+        "reads the file"
+    )
+
+
+def test_the_recorded_commit_is_not_duplicated_into_the_workflow(pins, workflow_text):
+    """toolchains.yaml is the single source of the pins."""
+    assert pins["easycrypt"]["rev_commit"] not in workflow_text
+
+
+# --------------------------------------------------------------------------
+# The commit check itself
+# --------------------------------------------------------------------------
+
+GOOD = "ad94f3fcbec39332c5c531f91ad64f8d4c7365fb"
+
+
+def test_the_recorded_commit_passes_its_own_checker(pins):
+    assert easycrypt_commit_problems(pins["easycrypt"]["rev_commit"],
+                                     pins["easycrypt"]["rev_commit"]) == []
+
+
+def test_a_moved_tag_is_a_problem():
+    problems = easycrypt_commit_problems("b" * 40, GOOD)
+    assert len(problems) == 1 and "tag has moved" in problems[0]
+
+
+@pytest.mark.parametrize("observed", ["", None, GOOD[:12], GOOD.upper(), f" {GOOD} ", "HEAD"])
+def test_anything_that_is_not_a_full_sha_is_a_problem(observed):
+    """`git rev-parse HEAD` outside a checkout does not print one, and comparing
+    one empty string against another is a check that passes when it should
+    fail."""
+    assert easycrypt_commit_problems(observed, GOOD)
+
+
+@pytest.mark.parametrize("expected", ["", None, GOOD[:12]])
+def test_an_unusable_recorded_commit_is_a_problem_even_when_it_matches(expected):
+    """Both sides are shape-checked. Otherwise rev_commit could be blanked and a
+    checkout that reported nothing would agree with it."""
+    assert easycrypt_commit_problems(expected, expected)
+
+
+def test_the_checker_exits_non_zero_on_a_moved_tag(tmp_path, capsys):
+    pins = yaml.safe_load(TOOLCHAINS.read_text(encoding="utf-8"))
+    pins["easycrypt"]["rev_commit"] = "c" * 40
+    moved = tmp_path / "toolchains.yaml"
+    moved.write_text(yaml.safe_dump(pins), encoding="utf-8")
+    code = toolchains_main(["--toolchains", str(moved), "--check-easycrypt-commit", GOOD])
+    assert code != 0
+    assert "::error::" in capsys.readouterr().out
+
+
+def test_the_checker_exits_zero_on_the_recorded_commit(capsys):
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-easycrypt-commit",
+         yaml.safe_load(TOOLCHAINS.read_text(encoding="utf-8"))["easycrypt"]["rev_commit"]]
+    )
+    assert code == 0
+    assert "::error::" not in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------
@@ -190,8 +347,18 @@ def test_alt_ergo_is_pinned_and_matches_what_is_asserted(pins, workflow_text):
 
 def test_every_pinned_version_reaches_the_installer(pins, workflow_text):
     """A version named here and never referenced by the workflow is decoration."""
-    for var in ("LEAN_TOOLCHAIN", "OCAML_VERSION", "WHY3_VERSION", "ALT_ERGO_VERSION", "EC_REV"):
-        assert workflow_text.count(var) >= 2, f"{var} is exported but never consumed"
+    for var in (
+        "LEAN_TOOLCHAIN",
+        "OCAML_VERSION",
+        "WHY3_VERSION",
+        "ALT_ERGO_VERSION",
+        "EC_REV",
+    ):
+        # Word-boundary, not substring: EC_REV is a prefix of EC_REV_COMMIT, so
+        # a plain count would let EC_REV be exported and never used while the
+        # test stayed green off its longer neighbour's occurrences.
+        uses = re.findall(rf"\b{var}\b", workflow_text)
+        assert len(uses) >= 2, f"{var} is exported but never consumed"
 
 
 # --------------------------------------------------------------------------

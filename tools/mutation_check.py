@@ -33,6 +33,15 @@ class Mutation:
     new: str
     #: Set when the suite that gates this rule is not the one the module maps to.
     tests_override: str | None = None
+    #: Repo-relative, for rules that do not live in the Python package. gate.yml
+    #: and toolchains.yaml carry rules too, and a rule is only a rule if
+    #: switching it off turns the suite red -- which file it lives in does not
+    #: change that standard.
+    path: str | None = None
+
+    @property
+    def target(self) -> Path:
+        return Path(self.path) if self.path else Path("src/zk_lab_core") / self.module
 
     @property
     def tests(self) -> str:
@@ -49,6 +58,7 @@ class Mutation:
             "backends/coq.py": "tests/test_backends.py",
             "backends/lean4.py": "tests/test_backends.py",
             "backends/easycrypt.py": "tests/test_backends.py",
+            "toolchains.py": "tests/test_toolchains_file.py",
         }.get(self.module, "tests/test_validate_claims.py")
 
 
@@ -228,6 +238,45 @@ MUTATIONS: tuple[Mutation, ...] = (
              "    return tuple(_AXIOM_RE.findall(text))"),
     Mutation("easycrypt pins a toolchain with no solver set", "backends/easycrypt.py",
              "        if not solvers:", "        if False:"),
+    # --- the easycrypt tag-to-commit pin ---
+    Mutation("moved easycrypt tag ignored", "toolchains.py",
+             "    if not problems and observed != expected:", "    if False:"),
+    Mutation("commit sha shape check disabled", "toolchains.py",
+             "        if not isinstance(value, str) or not FULL_SHA.match(value):",
+             "        if False:"),
+    Mutation("commit checker exits zero on problems", "toolchains.py",
+             "EXIT_PROBLEMS = 1", "EXIT_PROBLEMS = 0"),
+    Mutation("recorded commit blanked", "toolchains.yaml",
+             'rev_commit: "ad94f3fcbec39332c5c531f91ad64f8d4c7365fb"', 'rev_commit: ""',
+             tests_override="tests/test_toolchains_file.py", path="toolchains.yaml"),
+    Mutation("commit check moved inside the install guard", "gate.yml",
+             '          rm -rf "$RUNNER_TEMP/easycrypt"\n'
+             '          git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" '
+             '"$RUNNER_TEMP/easycrypt"\n'
+             '          ec_commit=$(git -C "$RUNNER_TEMP/easycrypt" rev-parse HEAD)\n'
+             '          python -m zk_lab_core.toolchains --check-easycrypt-commit '
+             '"${ec_commit}"\n'
+             "          if ! command -v easycrypt >/dev/null; then\n",
+             "          if ! command -v easycrypt >/dev/null; then\n"
+             '            rm -rf "$RUNNER_TEMP/easycrypt"\n'
+             '            git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" '
+             '"$RUNNER_TEMP/easycrypt"\n'
+             '            ec_commit=$(git -C "$RUNNER_TEMP/easycrypt" rev-parse HEAD)\n'
+             '            python -m zk_lab_core.toolchains --check-easycrypt-commit '
+             '"${ec_commit}"\n',
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    Mutation("commit check allowed to fail the step harmlessly", "gate.yml",
+             'python -m zk_lab_core.toolchains --check-easycrypt-commit "${ec_commit}"',
+             'python -m zk_lab_core.toolchains --check-easycrypt-commit "${ec_commit}" || true',
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    Mutation("commit check removed from the workflow", "gate.yml",
+             '          python -m zk_lab_core.toolchains --check-easycrypt-commit '
+             '"${ec_commit}"\n',
+             "",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
 )
 
 
@@ -236,7 +285,7 @@ def run_one(mutation: Mutation, work: Path) -> tuple[bool, str]:
     shutil.copytree(
         REPO, work, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv")
     )
-    target = work / "src" / "zk_lab_core" / mutation.module
+    target = work / mutation.target
     text = target.read_text(encoding="utf-8")
     if mutation.old not in text:
         return False, "mutation pattern not found; this file is stale"

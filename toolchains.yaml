@@ -49,6 +49,20 @@ easycrypt:
   provisioning: pinned
   git: "https://github.com/EasyCrypt/easycrypt.git"
   rev: "r2026.07"
+  # The commit `rev` resolved to when it was exercised. A tag is a mutable ref,
+  # and nothing else in this system records which code was built: opam installs
+  # it as `easycrypt.~dev`, and `easycrypt config` answers `git-hash: r2026.07`
+  # -- the tag name again, embedded at build time. So without this line, `git
+  # tag -f` upstream would build different code while every version string here,
+  # every adapter reading, and every claim's pin still said r2026.07, and the
+  # gate would go green against a toolchain nobody had exercised.
+  #
+  # r2026.07 is annotated: the tag object is 5f617204a6d36c3b8396a5ff39884bac6037c7a5
+  # and peels to the commit below, which is why the clone prints "is not a
+  # commit!" before checking out a different sha. gate.yml compares this against
+  # `git rev-parse HEAD` in the checkout, on every run, before anything is built
+  # from it. Update it only alongside `rev`, and only after re-exercising.
+  rev_commit: "ad94f3fcbec39332c5c531f91ad64f8d4c7365fb"
   # EasyCrypt has no --version flag. `easycrypt config` reports `git-hash:`,
   # and that is the only version identifier the tool offers.
   expect_version: "r2026.07"
