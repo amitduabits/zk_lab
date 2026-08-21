@@ -36,6 +36,9 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers --strict-config"
 xfail_strict = true
+markers = [
+  "toolchain: needs a real proof assistant installed; must not be skipped in CI",
+]
 
 [tool.ruff]
 line-length = 100

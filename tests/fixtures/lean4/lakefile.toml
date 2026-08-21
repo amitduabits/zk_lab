@@ -1,0 +1,5 @@
+name = "zkfixtures"
+defaultTargets = ["Fixtures"]
+
+[[lean_lib]]
+name = "Fixtures"
