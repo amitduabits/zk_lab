@@ -1,0 +1,143 @@
+# Claim schema
+
+A claims file is a YAML mapping with a single top-level key, `claims`, holding a
+list. Every entry is one claim. Two families exist, selected by `kind`.
+
+```yaml
+claims:
+  - kind: empirical
+    ...
+  - kind: theorem
+    ...
+```
+
+## Presence discipline
+
+**Every key listed for a family must be physically present in the document.**
+Some keys accept the literal `null`; none may be omitted.
+
+This is not pedantry. A claim that reads
+
+```yaml
+machine_checked: null
+```
+
+says out loud that the theorem is not formalized, and a reviewer sees it. A
+claim that simply lacks the key says the same thing invisibly. The loader
+therefore distinguishes an absent key from a null one and the validator rejects
+the absent one (`missing-field`, or `machine-checked-key-absent` for the field
+where this matters most). Keys the schema does not define are rejected too
+(`unknown-field`), so that a typo cannot silently disable a check.
+
+## Common fields
+
+Both families carry these.
+
+| Field | Type | Null allowed | Meaning |
+|---|---|---|---|
+| `kind` | string | no | `empirical` or `theorem`. Selects the family. |
+| `id` | string | no | Stable identifier, unique across all loaded files. `depends_on` resolves against it. Changing an id is a breaking change to every claim that depends on it. |
+| `text` | string | no | The claim itself, stated so that its truth or falsity is decidable in principle. Not a topic, not a title. |
+| `status` | string | no | One of `supported`, `partial`, `unsupported`, `contradicted`. |
+| `scope` | string | no | **What was not covered.** The negative space: the parameter ranges not swept, the adversary classes not modelled, the platforms not measured. May not be empty or whitespace. A scope that reads "none" is a claim that the result is universal, and will be read that way. |
+| `falsifier` | string | no | The observation that would break the claim. Concrete enough that someone could go and look for it. May not be empty or whitespace. |
+| `depends_on` | list of strings | no (use `[]`) | Ids of claims this one rests on. The graph must be acyclic, and a `supported` claim may not depend on a claim that is not `supported`. |
+
+### On `status`
+
+| Value | Means |
+|---|---|
+| `supported` | The evidence named in this claim establishes it within `scope`. |
+| `partial` | Some of the claim is established; the rest is not. `scope` must say which is which. |
+| `unsupported` | Stated but not yet established. Not a defect; an honest placeholder. |
+| `contradicted` | Evidence exists against it. The claim stays in the file rather than being deleted, so the record of what was believed survives. |
+
+## EMPIRICAL fields
+
+| Field | Type | Null allowed | Meaning |
+|---|---|---|---|
+| `run_ids` | list of strings | no (use `[]`) | Run directory names under `40-runs/` that produced the evidence. Each names a directory the experiment runner wrote. |
+| `analysis_ref` | string | yes | Path to the analysis that turns those runs into this claim: a script or notebook, not a description of one. Must exist on disk when non-null. |
+| `params_hash` | string | yes | The `sha256` of the `params.json` shared by the runs in `run_ids`, as computed by the experiment runner. Runs that disagree on parameters cannot back one claim, and this is how that is detected. |
+
+## THEOREM fields
+
+| Field | Type | Null allowed | Meaning |
+|---|---|---|---|
+| `assumption` | list of strings | no | The hardness and setup assumptions the theorem rests on. **Must be non-empty.** A theorem that truly assumes nothing is unconditional and should say so with an explicit entry such as `information-theoretic`; an empty list is far more often an omission than a claim of unconditionality, so it is rejected. |
+| `model` | string | no | One of `standard`, `ROM`, `AGM`, `GGM`, `CRS`. The idealized model the proof lives in. |
+| `setup` | string | no | One of `trusted`, `universal`, `transparent`. |
+| `proof_path` | string | yes | Path to the human-readable proof. Must exist on disk when non-null. |
+| `machine_checked` | string or `null` | yes | Path to the machine-checked development, or `null` for an unformalized proof. **The key is always present.** |
+| `extractor_path` | string | yes | Path to the extractor construction, where the theorem asserts knowledge soundness or simulation extractability. `null` when the theorem asserts neither. |
+
+## Path resolution
+
+`analysis_ref`, `proof_path`, `machine_checked` and `extractor_path` are
+resolved relative to the validator's `--root` (default: the current directory)
+and must exist when non-null. A path that does not exist is `missing-path`.
+
+## Worked examples
+
+The two entries below are the only claims in this repository. They exist to
+document the schema and nothing else.
+
+### EXAMPLE — empirical
+
+```yaml
+# EXAMPLE ONLY. Not a result. Do not cite, copy into a paper, or treat the
+# numbers as measurements; they are placeholders chosen to show the fields.
+claims:
+  - kind: empirical
+    id: EXAMPLE-E-001
+    text: >-
+      Prover wall-clock time for the example circuit stays below 2x the
+      baseline across the swept sizes.
+    status: partial
+    scope: >-
+      Single machine, single thread, one curve. Not swept: multi-threading,
+      GPU backends, circuit sizes above the largest swept, and any adversarial
+      or worst-case witness distribution. Memory was not measured at all.
+    falsifier: >-
+      A run at a swept size, on the recorded parameters, whose median prover
+      time exceeds 2x the baseline median.
+    depends_on: []
+    run_ids:
+      - 20260101T000000Z-example-sweep
+    analysis_ref: null
+    params_hash: null
+```
+
+`status: partial` and not `supported`, because the `scope` says memory was never
+measured while the claim's `text` speaks only of time. The two must be read
+together; that is the point of the field.
+
+### EXAMPLE — theorem
+
+```yaml
+# EXAMPLE ONLY. Not a theorem anyone has proved. The paths are deliberately
+# null so that the entry stands alone.
+claims:
+  - kind: theorem
+    id: EXAMPLE-T-001
+    text: >-
+      The example argument is knowledge-sound against algebraic adversaries.
+    status: unsupported
+    scope: >-
+      Knowledge soundness only. Says nothing about zero-knowledge, about
+      non-algebraic adversaries, or about the concrete extraction loss.
+    falsifier: >-
+      An algebraic adversary that produces an accepting transcript from which
+      the extractor fails to recover a witness with the stated probability.
+    depends_on: []
+    assumption:
+      - q-DLOG
+    model: AGM
+    setup: universal
+    proof_path: null
+    machine_checked: null
+    extractor_path: null
+```
+
+`machine_checked: null` is written out rather than omitted, so that the absence
+of a formalization is visible on the page instead of inferred from silence.
