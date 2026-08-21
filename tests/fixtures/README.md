@@ -13,12 +13,29 @@ fixture tests `toolchain` and turns a skip into a failure when `CI` is set.
 | Coq | `coq/Good.v` | PASS | `Print Assumptions` reports *Closed under the global context* |
 | Coq | `coq/Admitted.v` | FAIL | `Admitted` becomes an axiom, and `coqc` still exits 0 |
 | Lean 4 | `lean4/Fixtures/Good.lean` | PASS | audit reports no axioms |
+| Lean 4 | `lean4/Fixtures/Classical.lean` | PASS | audit reports exactly Lean's three foundational axioms, which are permitted |
 | Lean 4 | `lean4/Fixtures/Sorried.lean` | FAIL | audit reports `sorryAx` |
 | EasyCrypt | `easycrypt/good.ec` | PASS | no axiom in scope, no `admit` |
 | EasyCrypt | `easycrypt/admitted.ec` | FAIL | `admit` |
 | EasyCrypt | `easycrypt/with_axiom.ec` | depends | the axiom is reconciled against the claim's `assumption[]` |
 
-The Coq fixtures were run and their exact output recorded. The Lean 4 and
-EasyCrypt fixtures have **never been executed**: neither toolchain was available
-where they were written. They are best-effort and the first CI run that
-provisions those toolchains is what establishes them.
+`Classical.lean` exists because without it PASS is only ever observed on a target
+that depends on no axioms at all. That is the easy case, and it leaves the
+distinction the gate actually rests on -- these three axioms are the foundation,
+anything else is a hole -- untested against a real toolchain.
+
+## What has actually been run
+
+| Assistant | Status |
+|---|---|
+| Coq 8.18.0 | Run. PASS, FAIL naming the admitted lemma, ERROR on an unknown target. |
+| Lean 4.9.0 (elan 4.2.3) | Run. PASS with no axioms, PASS with the three permitted axioms, FAIL naming `sorryAx`, ERROR on an unknown constant. |
+| EasyCrypt | See the row below; updated as of the run that established it. |
+
+Two things that run established, and that the adapters now depend on:
+
+- `coqc` exits 0 on an admitted theorem and prints `Axioms:`. An adapter that
+  trusted the exit status would pass every `Admitted` lemma.
+- `lake build` exits 0 on a file containing `sorry`; it only warns. And elan's
+  shims print `error: no default toolchain configured` and **still exit 0**, so
+  exit status is not a usable signal anywhere near the Lean toolchain.

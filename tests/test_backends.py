@@ -3,11 +3,11 @@
 Two kinds of test live here and they establish different things.
 
 **Parser tests** run everywhere, with no assistant installed. They pin what the
-adapter concludes from a given piece of assistant output. The Coq samples below
-were captured by running Coq 8.18.0 on the fixtures in `tests/fixtures/coq/`;
-they are transcripts, not guesses. The Lean 4 and EasyCrypt samples are
-best-effort reconstructions and are labelled as such, because nobody has run
-those toolchains against these fixtures yet.
+adapter concludes from a given piece of assistant output. The Coq samples were
+captured by running Coq 8.18.0, and the Lean 4 samples by running Lean 4.9.0
+under elan 4.2.3, both against the fixtures in `tests/fixtures/`. They are
+transcripts, not guesses. The EasyCrypt samples are still reconstructions and
+are labelled as such.
 
 **Fixture tests** are marked `toolchain` and run the real assistant against the
 real fixture pair. They are the only tests that establish an adapter works.
@@ -206,7 +206,7 @@ def test_coq_version_parsed():
 
 
 # ==========================================================================
-# Lean 4 -- reconstructed samples; see the module docstring
+# Lean 4 -- transcripts from Lean 4.9.0 / elan 4.2.3 against tests/fixtures/lean4
 # ==========================================================================
 
 LEAN_NO_AXIOMS = "'plus_zero_right' does not depend on any axioms\n"
@@ -214,7 +214,20 @@ LEAN_STANDARD = "'thm' depends on axioms: [propext, Classical.choice, Quot.sound
 LEAN_SORRY = "'plus_zero_right_sorried' depends on axioms: [sorryAx]\n"
 LEAN_MIXED = "'thm' depends on axioms: [propext, sorryAx, Classical.choice]\n"
 LEAN_EXTRA = "'thm' depends on axioms: [propext, Nat.someUnsoundAxiom]\n"
-LEAN_VERSION = "Lean (version 4.9.0, x86_64-unknown-linux-gnu, commit 1234abcd, Release)\n"
+LEAN_VERSION = "Lean (version 4.9.0, x86_64-unknown-linux-gnu, commit 8f9843a4a5fe, Release)\n"
+# Real output for the Classical fixture. Note the order differs from LEAN_STANDARD
+# above; the parser must not care.
+LEAN_CLASSICAL = (
+    "'excluded_middle_holds' depends on axioms: "
+    "[Classical.choice, propext, Quot.sound]\n"
+)
+# elan's shim failing. It prints this and exits 0, which is why nothing in the
+# Lean adapter reads a returncode from a shimmed binary.
+LEAN_NO_TOOLCHAIN = (
+    "error: no default toolchain configured. run `elan default stable` to install "
+    "& configure the latest Lean 4 stable release.\ninfo: backtrace:\n"
+)
+LEAN_TOOLCHAIN_LIST = "leanprover/lean4:v4.9.0\n"
 
 
 def test_lean_parses_no_axioms():
@@ -271,6 +284,24 @@ def test_lean_version_parsed():
     assert lean4.parse_version(LEAN_VERSION) == "4.9.0"
 
 
+def test_lean_classical_axioms_pass_and_order_does_not_matter():
+    """PASS on a target that depends on no axioms is the easy case. This is the
+    one the gate actually rests on: exactly the three foundational axioms are
+    permitted, and anything else is not."""
+    from zk_lab_core.backends import lean4
+
+    axioms = lean4.parse_axiom_audit(LEAN_CLASSICAL)
+    assert set(axioms) == set(lean4.ALLOWED_AXIOMS)
+    assert lean4.verdict(axioms)[0] == PASS
+
+
+def test_lean_shim_failure_does_not_parse_as_a_version():
+    from zk_lab_core.backends import lean4
+
+    assert lean4.parse_version(LEAN_NO_TOOLCHAIN) is None
+    assert lean4.ELAN_NO_TOOLCHAIN in LEAN_NO_TOOLCHAIN
+
+
 def test_lean_grep_prefilter_is_not_the_authority():
     """A file with no literal `sorry` can still depend on sorryAx through an
     import. The audit, not the grep, decides."""
@@ -278,6 +309,74 @@ def test_lean_grep_prefilter_is_not_the_authority():
 
     assert lean4.mentions_sorry("theorem t : True := trivial\n") is False
     assert lean4.verdict(lean4.parse_axiom_audit(LEAN_SORRY))[0] == FAIL
+
+
+# --------------------------------------------------------------------------
+# Lean 4 adapter seams. elan's shims exit 0 when they fail, so these drive
+# available() and check() with the shell-outs stubbed rather than trusting a
+# returncode that carries no information.
+# --------------------------------------------------------------------------
+
+
+def _stub_lean(version_output: str, toolchain_list: str = "", build_output: str = "",
+               have_elan: bool = True):
+    from zk_lab_core.backends.base import CommandResult
+    from zk_lab_core.backends.lean4 import Lean4Adapter
+
+    class _Stub(Lean4Adapter):
+        def which(self, program: str):
+            if program == "elan" and not have_elan:
+                return None
+            return f"/usr/bin/{program}"
+
+        def run(self, command, cwd=None, timeout=None):
+            if command[:1] == ["elan"]:
+                return CommandResult(0, toolchain_list, "", False)
+            if "--version" in command:
+                return CommandResult(0, version_output, "", False)
+            return CommandResult(0, build_output, "", False)
+
+    return _Stub()
+
+
+def test_lean_available_reads_a_normal_version_string():
+    assert _stub_lean(LEAN_VERSION).available() == "4.9.0"
+
+
+def test_lean_available_survives_elan_having_no_default_toolchain():
+    """elan installed, toolchains installed, no default set. An ordinary state,
+    and one that used to make every Lean check ERROR while observed_toolchain
+    happily reported the right version from inside the project."""
+    adapter = _stub_lean(LEAN_NO_TOOLCHAIN, toolchain_list=LEAN_TOOLCHAIN_LIST)
+    assert adapter.available() == "4.9.0"
+
+
+def test_lean_available_is_none_when_elan_lists_no_toolchain():
+    assert _stub_lean(LEAN_NO_TOOLCHAIN, toolchain_list="").available() is None
+
+
+def test_lean_available_is_none_without_elan_and_without_a_version():
+    assert _stub_lean(LEAN_NO_TOOLCHAIN, have_elan=False).available() is None
+
+
+def test_lean_available_never_trusts_the_shim_exit_status():
+    """Every stubbed command above returns 0, including the failing one. If
+    available() consulted returncode it would report the error text as success."""
+    from zk_lab_core.backends.base import CommandResult
+
+    adapter = _stub_lean(LEAN_NO_TOOLCHAIN, toolchain_list="")
+    assert adapter.run(["lean", "--version"]).returncode == 0
+    assert isinstance(adapter.run(["lean", "--version"]), CommandResult)
+    assert adapter.available() is None
+
+
+def test_lean_build_hitting_the_shim_error_is_an_error_not_a_failed_proof(tmp_path: Path):
+    entry = tmp_path / "T.lean"
+    entry.write_text("theorem t : True := trivial\n", encoding="utf-8")
+    adapter = _stub_lean(LEAN_VERSION, build_output=LEAN_NO_TOOLCHAIN)
+    outcome = adapter.check(entry, "t")
+    assert outcome.status == ERROR, outcome.reason
+    assert "could not resolve a toolchain" in outcome.reason
 
 
 # ==========================================================================
@@ -513,6 +612,29 @@ def test_lean4_fixture_pair(fixture_project):
     bad = adapter.check(project / "Fixtures" / "Sorried.lean", "plus_zero_right_sorried")
     assert bad.status == FAIL, bad.reason
     assert "sorryAx" in bad.axioms
+
+
+@pytest.mark.toolchain
+def test_lean4_classical_fixture_passes_with_the_permitted_axioms(fixture_project):
+    from zk_lab_core.backends.lean4 import ALLOWED_AXIOMS, Lean4Adapter
+
+    adapter = Lean4Adapter(timeout_seconds=1800)
+    require_toolchain(adapter)
+    project = fixture_project("lean4")
+    outcome = adapter.check(project / "Fixtures" / "Classical.lean", "excluded_middle_holds")
+    assert outcome.status == PASS, outcome.reason
+    assert set(outcome.axioms) == set(ALLOWED_AXIOMS), outcome.axioms
+
+
+@pytest.mark.toolchain
+def test_lean4_unknown_target_is_an_error(fixture_project):
+    from zk_lab_core.backends.lean4 import Lean4Adapter
+
+    adapter = Lean4Adapter(timeout_seconds=1800)
+    require_toolchain(adapter)
+    project = fixture_project("lean4")
+    outcome = adapter.check(project / "Fixtures" / "Good.lean", "no_such_theorem")
+    assert outcome.status == ERROR, outcome.reason
 
 
 @pytest.mark.toolchain

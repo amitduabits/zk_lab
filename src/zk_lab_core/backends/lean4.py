@@ -31,6 +31,9 @@ _NO_AXIOMS_RE = re.compile(r"does not depend on any axioms")
 _DEPENDS_RE = re.compile(r"depends on axioms:\s*\[([^\]]*)\]")
 _VERSION_RE = re.compile(r"version\s+(\d+\.\d+\.\d+(?:-\S+)?)")
 _SORRY_RE = re.compile(r"(?<![A-Za-z0-9_])sorry(?![A-Za-z0-9_])")
+#: elan's shims print this and then exit 0. Observed on elan 4.2.3.
+ELAN_NO_TOOLCHAIN = "no default toolchain configured"
+_TOOLCHAIN_NAME_RE = re.compile(r"lean4[:-]v?(\d+\.\d+\.\d+(?:-\S+)?)")
 _TARGET_RE = re.compile(r"^[A-Za-z_À-￿][A-Za-z0-9_'.À-￿]*$")
 
 
@@ -92,10 +95,37 @@ class Lean4Adapter(Adapter):
     binary = "lake"
 
     def available(self) -> str | None:
+        """Is Lean tooling present at all?
+
+        Two things make this harder than running `lean --version`, and both were
+        found by installing elan and watching this method report Lean as absent
+        on a machine where it demonstrably worked.
+
+        First, elan's shims **exit 0 when they fail**. Outside a Lean project
+        `lean --version` prints `error: no default toolchain configured` and
+        still returns status 0 (observed on elan 4.2.3), so exit status is not a
+        signal here and this method never consults it.
+
+        Second, under elan the `lean` binary is a shim that resolves its
+        toolchain from the project being built. Outside a project it needs a
+        *default* toolchain, and a machine with elan and several toolchains
+        installed but no default set is an ordinary state -- one that would
+        otherwise make every Lean check ERROR while `observed_toolchain` happily
+        reported the right version from inside the project.
+        """
         if self.which(self.binary) is None or self.which("lean") is None:
             return None
-        result = self.run(["lean", "--version"], timeout=120)
-        return None if result.returncode != 0 else parse_version(result.output)
+        version = parse_version(self.run(["lean", "--version"], timeout=120).output)
+        if version is not None:
+            return version
+        if self.which("elan") is None:
+            return None
+        listed = self.run(["elan", "toolchain", "list"], timeout=120)
+        for line in listed.output.splitlines():
+            match = _TOOLCHAIN_NAME_RE.search(line)
+            if match:
+                return match.group(1)
+        return None
 
     def observed_toolchain(self, entry: Path) -> str | None:
         """Lean version plus the Mathlib revision, without building anything.
@@ -137,6 +167,17 @@ class Lean4Adapter(Adapter):
                 return self._outcome(
                     ERROR, entry, target, observed, timer,
                     f"lake build exceeded {self.timeout_seconds}s",
+                    grep_hit,
+                )
+            if ELAN_NO_TOOLCHAIN in built.output:
+                # An environment problem, not a verdict on the proof -- and it
+                # arrives with exit status 0, so this check must precede the
+                # returncode one rather than follow it.
+                return self._outcome(
+                    ERROR, entry, target, observed, timer,
+                    "elan could not resolve a toolchain for this project; it needs a "
+                    "lean-toolchain file or an elan default:\n"
+                    + built.output.strip()[-1000:],
                     grep_hit,
                 )
             if built.returncode != 0:
