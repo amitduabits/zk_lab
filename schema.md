@@ -16,17 +16,12 @@ claims:
 **Every key listed for a family must be physically present in the document.**
 Some keys accept the literal `null`; none may be omitted.
 
-This is not pedantry. A claim that reads
-
-```yaml
-machine_checked: null
-```
-
-says out loud that the theorem is not formalized, and a reviewer sees it. A
-claim that simply lacks the key says the same thing invisibly. The loader
-therefore distinguishes an absent key from a null one and the validator rejects
-the absent one (`missing-field`, or `machine-checked-key-absent` for the field
-where this matters most). Keys the schema does not define are rejected too
+This is not pedantry. A theorem whose `machine_checked` list is written out and
+empty says out loud that the proof is not formalized, and a reviewer sees it. A
+theorem that simply lacks the key says the same thing invisibly. The loader
+therefore distinguishes an absent key from a present one and the validator
+rejects the absent one (`missing-field`, or `machine-checked-key-absent` for the
+field where this matters most). Keys the schema does not define are rejected too
 (`unknown-field`), so that a typo cannot silently disable a check.
 
 ## Common fields
@@ -64,12 +59,57 @@ Both families carry these.
 
 | Field | Type | Null allowed | Meaning |
 |---|---|---|---|
-| `assumption` | list of strings | no | The hardness and setup assumptions the theorem rests on. **Must be non-empty.** A theorem that truly assumes nothing is unconditional and should say so with an explicit entry such as `information-theoretic`; an empty list is far more often an omission than a claim of unconditionality, so it is rejected. |
+| `assumption` | list of strings | no | The hardness and setup assumptions the theorem rests on. **Must be non-empty.** A theorem that truly assumes nothing is unconditional and should say so with an explicit entry such as `information-theoretic`; an empty list is far more often an omission than a claim of unconditionality, so it is rejected. For EasyCrypt-backed theorems this list is not documentation only: the checker reconciles it against the axioms in scope of the entry (see below). |
 | `model` | string | no | One of `standard`, `ROM`, `AGM`, `GGM`, `CRS`. The idealized model the proof lives in. |
 | `setup` | string | no | One of `trusted`, `universal`, `transparent`. |
 | `proof_path` | string | yes | Path to the human-readable proof. Must exist on disk when non-null. |
-| `machine_checked` | string or `null` | yes | Path to the machine-checked development, or `null` for an unformalized proof. **The key is always present.** |
+| `machine_checked` | list of check records | no (use `[]`) | The machine checks that audit this theorem, one record per check. An empty list means the proof is not formalized. **The key is always present.** `null` is rejected: it was the pre-amendment spelling and must not quietly pass for `[]`. |
 | `extractor_path` | string | yes | Path to the extractor construction, where the theorem asserts knowledge soundness or simulation extractability. `null` when the theorem asserts neither. |
+
+## Check records
+
+Each entry of `machine_checked` audits one declaration in one assistant.
+
+```yaml
+machine_checked:
+  - backend: lean4
+    entry: Proofs/Reduction.lean
+    target: Reduction.knowledge_soundness
+    toolchain: lean4:4.9.0+mathlib:1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e
+    role: primary
+  - backend: coq
+    entry: Proofs/Reduction.v
+    target: Reduction.knowledge_soundness
+    toolchain: coq:8.19.2+opam:9f13c2ab4471
+    role: crosscheck
+```
+
+| Field | Meaning |
+|---|---|
+| `backend` | `lean4`, `coq` or `easycrypt`. A claim may not name an assistant the dispatcher has no adapter for; that check would never run, and the claim would look checked. |
+| `entry` | Path to the file containing the declaration. Must exist. |
+| `target` | The **declaration** being audited, not the file. Checking that a file compiles establishes nothing about a particular theorem in it. |
+| `toolchain` | The pinned identifier the check must run under. Compared for exact equality against what the adapter observes; a mismatch is an ERROR, never a pass. |
+| `role` | `primary` or `crosscheck`. A crosscheck corroborates a primary and cannot stand in for one, so a theorem with a crosscheck and no primary is rejected. |
+
+Two records may not share a `(backend, target)` pair. The same `target` under two
+*different* backends is not a duplicate; it is the cross-check, and it is the
+point of the field.
+
+### Toolchain identifiers
+
+The pin includes the library revision, not only the assistant version, because a
+Lean proof that checked against one Mathlib revision is not the same proof
+against another.
+
+| Backend | Form |
+|---|---|
+| `lean4` | `lean4:<lean version>+mathlib:<git sha>` (the sha comes from `lake-manifest.json`; omit the `+mathlib` part only if the project does not depend on Mathlib) |
+| `coq` | `coq:<version>`, or `coq:<version>+opam:<digest>` when external Coq libraries are installed in the switch |
+| `easycrypt` | `easycrypt:<version>+why3:<version>+solvers:<name-version,...>` |
+
+An EasyCrypt result is trust-relative to its SMT solver set, so the solvers are
+part of the pin rather than an incidental detail of the machine it ran on.
 
 ## Path resolution
 
@@ -138,9 +178,12 @@ claims:
     model: AGM
     setup: universal
     proof_path: null
-    machine_checked: null
+    machine_checked: []
     extractor_path: null
 ```
 
-`machine_checked: null` is written out rather than omitted, so that the absence
-of a formalization is visible on the page instead of inferred from silence.
+`machine_checked: []` is written out rather than the key being omitted, so that
+the absence of a formalization is visible on the page instead of inferred from
+silence. A `supported` theorem with an empty list is a separate matter: the
+proof checker refuses it unless the claim is named in
+`unformalized_allowlist.yaml`.

@@ -82,6 +82,29 @@ MUTATIONS: tuple[Mutation, ...] = (
              "    return out\n\n\ndef _parser",
              "    out.append(Violation(V.MISSING_FIELD, 'x', 'x'))\n"
              "    return out\n\n\ndef _parser"),
+    # --- check records (schema amendment 002-0) ---
+    Mutation("unknown-backend rule disabled", "validate_claims.py",
+             "if record.backend not in BACKENDS:", "if False:"),
+    Mutation("crosscheck-without-primary rule disabled", "validate_claims.py",
+             'if "crosscheck" in roles and "primary" not in roles:', "if False:"),
+    Mutation("duplicate (backend, target) rule disabled", "validate_claims.py",
+             "        if key in seen:", "        if False:"),
+    Mutation("check-record entry path check disabled", "validate_claims.py",
+             "if not _resolve(root, record.entry).is_file():", "if False:"),
+    Mutation("check-record field presence disabled", "validate_claims.py",
+             "            if value is MISSING:\n                out.append(\n"
+             "                    Violation(\n"
+             "                        V.MISSING_FIELD, record.where, "
+             "f\"required key {name!r} is absent\"",
+             "            if False:\n                out.append(\n"
+             "                    Violation(\n"
+             "                        V.MISSING_FIELD, record.where, "
+             "f\"required key {name!r} is absent\""),
+    Mutation("check-record role enum disabled", "validate_claims.py",
+             "if record.role not in ROLES:", "if False:"),
+    Mutation("null machine_checked treated as an empty list", "schema.py",
+             "            if name in _RECORD_FIELDS:\n                self._bad(",
+             "            if False:\n                self._bad("),
     # --- experiment runner ---
     Mutation("dirty-tree refusal disabled", "run_experiment.py",
              "if (tree_dirty or dep_dirty) and not allow_dirty:", "if False:"),

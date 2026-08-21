@@ -142,8 +142,14 @@ def test_theorem_with_an_empty_check_list_accepted(write_claims, validate):
 def test_theorem_with_null_machine_checked_rejected(write_claims, validate):
     """Since the amendment, the field is a list. 'null' is the pre-amendment
     spelling and must not quietly mean the same thing as '[]'."""
-    path = write_claims(theorem(machine_checked=None))
-    validate(path).assert_rejected(V.FIELD_TYPE)
+    outcome = write_claims(theorem(machine_checked=None))
+    result = validate(outcome)
+    result.assert_rejected(V.FIELD_TYPE)
+    assert "[]" in result.output, (
+        "the message must name the correct spelling; an author migrating a "
+        "pre-amendment file needs to be told what to write, not only that they "
+        "are wrong"
+    )
 
 
 # --------------------------------------------------------------------------

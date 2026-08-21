@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from zk_lab_core.schema import BACKENDS, ROLES, CheckRecord
 from zk_lab_core.validate_claims import main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -75,3 +76,27 @@ def _looks_like_claims(path: Path) -> bool:
     except (OSError, yaml.YAMLError):
         return False
     return isinstance(document, dict) and "claims" in document
+
+
+def test_documented_check_record_shape_matches_the_schema():
+    """The check-record snippet in schema.md is not a claim, so the example
+    tests above skip it. It can still drift, so it is checked here."""
+    blocks = [
+        block
+        for block in _FENCE.findall(SCHEMA_MD.read_text(encoding="utf-8"))
+        if block.lstrip().startswith("machine_checked:")
+    ]
+    assert len(blocks) == 1, "expected exactly one machine_checked snippet in schema.md"
+    records = yaml.safe_load(blocks[0])["machine_checked"]
+    assert records, "the snippet must show at least one record"
+    for record in records:
+        assert set(record) == set(CheckRecord.FIELDS), (
+            f"documented record keys {sorted(record)} do not match the schema "
+            f"{sorted(CheckRecord.FIELDS)}"
+        )
+        assert record["backend"] in BACKENDS
+        assert record["role"] in ROLES
+    assert {r["role"] for r in records} == set(ROLES), (
+        "the snippet should show both roles, since the primary/crosscheck "
+        "distinction is the reason the field is a list"
+    )

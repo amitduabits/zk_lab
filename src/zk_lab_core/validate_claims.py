@@ -15,15 +15,19 @@ import json
 import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 from . import violations as V
 from .schema import (
+    BACKENDS,
     INVALID,
     MISSING,
     MODELS,
+    ROLES,
     SETUPS,
     STATUSES,
     BaseClaim,
+    CheckRecord,
     TheoremClaim,
     from_yaml,
 )
@@ -129,14 +133,112 @@ def _check_assumptions(claim: BaseClaim, out: list[Violation]) -> None:
             )
 
 
+def _resolve(root: Path, value: str) -> Path:
+    candidate = Path(value)
+    return candidate if candidate.is_absolute() else root / candidate
+
+
+def _check_records(claim: BaseClaim, root: Path, out: list[Violation]) -> None:
+    """Validate the machine_checked list.
+
+    Nothing here decides whether a proof is correct; that is check_proofs.py's
+    job and it needs the toolchains. What this establishes is that the list
+    describes checks a dispatcher could actually attempt: a backend it has an
+    adapter for, a file that exists, a target named, a toolchain pinned.
+    """
+    if not isinstance(claim, TheoremClaim):
+        return
+    records = claim.machine_checked
+    if not _present(records):
+        return
+
+    usable: list[CheckRecord] = []
+    for record in records:
+        complete = True
+        for name in CheckRecord.FIELDS:
+            value = getattr(record, name)
+            if value is MISSING:
+                out.append(
+                    Violation(
+                        V.MISSING_FIELD, record.where, f"required key {name!r} is absent"
+                    )
+                )
+                complete = False
+            elif value is INVALID:
+                complete = False
+            elif _is_blank(value):
+                out.append(
+                    Violation(V.MISSING_FIELD, record.where, f"{name!r} is present but empty")
+                )
+                complete = False
+        if not complete:
+            continue
+
+        if record.backend not in BACKENDS:
+            out.append(
+                Violation(
+                    V.UNKNOWN_BACKEND,
+                    record.where,
+                    f"backend={record.backend!r} has no adapter; known backends are "
+                    f"{', '.join(BACKENDS)}. A claim may not name an assistant the "
+                    "dispatcher cannot run, because that check would never happen.",
+                )
+            )
+            continue
+        if record.role not in ROLES:
+            out.append(
+                Violation(
+                    V.BAD_ENUM,
+                    record.where,
+                    f"role={record.role!r} is not one of {', '.join(ROLES)}",
+                )
+            )
+            continue
+        if not _resolve(root, record.entry).is_file():
+            out.append(
+                Violation(
+                    V.MISSING_PATH,
+                    record.where,
+                    f"entry={record.entry!r} does not exist (resolved against root {root})",
+                )
+            )
+            continue
+        usable.append(record)
+
+    seen: dict[tuple[Any, Any], CheckRecord] = {}
+    for record in usable:
+        key = record.identity()
+        if key in seen:
+            out.append(
+                Violation(
+                    V.DUPLICATE_CHECK_TARGET,
+                    record.where,
+                    f"backend={record.backend!r} already audits target "
+                    f"{record.target!r} at {seen[key].where}; a cross-check must use a "
+                    "different assistant to be worth anything",
+                )
+            )
+            continue
+        seen[key] = record
+
+    roles = {record.role for record in usable}
+    if "crosscheck" in roles and "primary" not in roles:
+        out.append(
+            Violation(
+                V.CROSSCHECK_WITHOUT_PRIMARY,
+                claim.where,
+                "the theorem has a crosscheck record but no primary one; a crosscheck "
+                "corroborates a primary check and cannot stand in for it",
+            )
+        )
+
+
 def _check_paths(claim: BaseClaim, root: Path, out: list[Violation]) -> None:
     for name in claim.PATH_FIELDS:
         value = getattr(claim, name)
         if not _present(value) or value is None:
             continue
-        resolved = Path(value)
-        if not resolved.is_absolute():
-            resolved = root / resolved
+        resolved = _resolve(root, value)
         if not resolved.is_file():
             what = "is a directory, not a file" if resolved.is_dir() else "does not exist"
             out.append(
@@ -259,6 +361,7 @@ def validate(paths: Iterable[Path | str], root: Path) -> list[Violation]:
         _check_prose(claim, out)
         _check_assumptions(claim, out)
         _check_paths(claim, root, out)
+        _check_records(claim, root, out)
 
     index = _build_index(loaded.claims, out)
     _check_graph(index, out)
