@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import check_record, empirical, theorem, without
+from conftest import assumption, check_record, empirical, theorem, without
 from zk_lab_core import violations as V
 
 # --------------------------------------------------------------------------
@@ -454,3 +454,89 @@ def test_check_record_with_an_unknown_key_rejected(write_claims, validate, with_
 def test_machine_checked_that_is_not_a_list_rejected(write_claims, validate):
     path = write_claims(theorem(machine_checked="Proofs/Example.lean"))
     validate(path).assert_rejected(V.FIELD_TYPE)
+
+
+# --------------------------------------------------------------------------
+# Assumption entries: bare strings, or mappings with optional backend bindings
+# --------------------------------------------------------------------------
+
+
+def test_bare_string_assumptions_remain_legal(write_claims, validate):
+    """The whole existing corpus is written this way. A bare string means
+    name-only, and must keep working untouched."""
+    path = write_claims(theorem(assumption=["q-DLOG", "ROM"]))
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+def test_mapping_assumption_with_only_a_name_accepted(write_claims, validate):
+    path = write_claims(theorem(assumption=[assumption("q-DLOG")]))
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+def test_mapping_assumption_with_bindings_accepted(write_claims, validate):
+    path = write_claims(
+        theorem(assumption=[assumption("q-DLOG", easycrypt="dlog_hard", lean4="qDLog")])
+    )
+    outcome = validate(path)
+    assert outcome.exit_code == 0, outcome.output
+
+
+def test_bare_and_mapping_assumptions_may_be_mixed(write_claims, validate):
+    path = write_claims(
+        theorem(assumption=["ROM", assumption("q-DLOG", easycrypt="dlog_hard")])
+    )
+    assert validate(path).exit_code == 0
+
+
+def test_assumption_mapping_without_a_name_rejected(write_claims, validate):
+    path = write_claims(theorem(assumption=[{"binds": {"easycrypt": "dlog_hard"}}]))
+    validate(path).assert_rejected(V.MISSING_FIELD)
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n"])
+def test_assumption_mapping_with_a_blank_name_rejected(blank, write_claims, validate):
+    path = write_claims(theorem(assumption=[assumption(blank)]))
+    validate(path).assert_rejected(V.EMPTY_ASSUMPTIONS)
+
+
+def test_binding_to_a_backend_with_no_adapter_rejected(write_claims, validate):
+    """Same reason a check record may not name one: a binding nothing can
+    consume looks like a binding and is not."""
+    path = write_claims(theorem(assumption=[assumption("q-DLOG", isabelle="dlog")]))
+    validate(path).assert_rejected(V.UNKNOWN_BACKEND)
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+def test_blank_binding_identifier_rejected(bad, write_claims, validate):
+    path = write_claims(theorem(assumption=[assumption("q-DLOG", easycrypt=bad)]))
+    validate(path).assert_rejected(V.MISSING_FIELD)
+
+
+def test_binds_that_is_not_a_mapping_rejected(write_claims, validate):
+    path = write_claims(theorem(assumption=[{"name": "q-DLOG", "binds": "dlog_hard"}]))
+    validate(path).assert_rejected(V.FIELD_TYPE)
+
+
+def test_binding_identifier_that_is_not_a_string_rejected(write_claims, validate):
+    path = write_claims(theorem(assumption=[{"name": "q", "binds": {"easycrypt": 7}}]))
+    validate(path).assert_rejected(V.FIELD_TYPE)
+
+
+@pytest.mark.parametrize("entry", [7, 1.5, ["q-DLOG"], True, None])
+def test_assumption_entry_that_is_neither_string_nor_mapping_rejected(
+    entry, write_claims, validate
+):
+    path = write_claims(theorem(assumption=[entry]))
+    validate(path).assert_rejected(V.ASSUMPTION_SHAPE)
+
+
+def test_unknown_key_in_an_assumption_mapping_rejected(write_claims, validate):
+    path = write_claims(theorem(assumption=[{"name": "q-DLOG", "bind": {"easycrypt": "d"}}]))
+    validate(path).assert_rejected(V.UNKNOWN_FIELD)
+
+
+def test_empty_assumption_list_still_rejected(write_claims, validate):
+    path = write_claims(theorem(assumption=[]))
+    validate(path).assert_rejected(V.EMPTY_ASSUMPTIONS)

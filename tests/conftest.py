@@ -55,6 +55,14 @@ _VALID_THEOREM: dict[str, Any] = {
 }
 
 
+def assumption(name: str = "q-DLOG", **binds: str) -> dict[str, Any]:
+    """A mapping-form assumption entry, optionally with backend bindings."""
+    entry: dict[str, Any] = {"name": name}
+    if binds:
+        entry["binds"] = dict(binds)
+    return entry
+
+
 def check_record(**overrides: Any) -> dict[str, Any]:
     """A well-formed machine_checked entry. `entry` must exist on disk."""
     return {

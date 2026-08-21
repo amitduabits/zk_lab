@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from conftest import check_record, theorem
+from conftest import assumption, check_record, theorem
 from zk_lab_core.backends.base import ERROR, FAIL, PASS, Adapter, CheckOutcome
 
 TODAY = date(2026, 8, 21)
@@ -458,6 +458,51 @@ def test_easycrypt_declared_assumption_with_no_axiom_behind_it_fails(lab, ec, ca
 
 def test_easycrypt_reconciliation_normalises_case_and_separators(lab, ec):
     claims = lab.claims(easycrypt_claim(["DLog-Hard"]))
+    assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) == 0
+
+
+def test_binding_lets_a_paper_name_match_an_easycrypt_identifier(lab, ec):
+    """The case that motivated the schema change.
+
+    A claim written the way a paper writes it -- q-DLOG -- against a
+    formalisation whose axiom is named dlog_hard. Name matching fails this in
+    both directions at once; the binding is what makes it expressible.
+    """
+    claims = lab.claims(easycrypt_claim([assumption("q-DLOG", easycrypt="dlog_hard")]))
+    assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) == 0
+
+
+def test_without_the_binding_the_same_claim_fails_both_ways(lab, ec, capsys):
+    """The before picture, kept so the binding is doing visible work."""
+    claims = lab.claims(easycrypt_claim(["q-DLOG"]))
+    assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) != 0
+    out = capsys.readouterr().out
+    assert "dlog_hard" in out and "q-DLOG" in out
+
+
+def test_binding_is_used_in_preference_to_the_name(lab, ec):
+    """The name must not also have to match once a binding is given."""
+    claims = lab.claims(
+        easycrypt_claim([assumption("nothing-like-it", easycrypt="dlog_hard")])
+    )
+    assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) == 0
+
+
+def test_a_wrong_binding_still_fails(lab, ec, capsys):
+    """A binding is not an escape hatch; it just says which name to compare."""
+    claims = lab.claims(easycrypt_claim([assumption("q-DLOG", easycrypt="wrong_name")]))
+    assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) != 0
+    assert "dlog_hard" in capsys.readouterr().out
+
+
+def test_binding_for_another_backend_falls_back_to_the_name(lab, ec):
+    """binds.coq says nothing about how EasyCrypt names the same assumption."""
+    claims = lab.claims(easycrypt_claim([assumption("dlog_hard", coq="DLogHard")]))
+    assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) == 0
+
+
+def test_mapping_assumption_without_binds_falls_back_to_the_name(lab, ec):
+    claims = lab.claims(easycrypt_claim([assumption("dlog_hard")]))
     assert run(lab, claims, {"easycrypt": ec(("dlog_hard",))}) == 0
 
 
