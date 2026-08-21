@@ -27,12 +27,26 @@ _NAME_RE = re.compile(r"^(\S[^\s:]*)\s+:")
 _VERSION_RE = re.compile(r"version\s+(\S+)")
 _TARGET_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_'.]*$")
 _NOT_FOUND = "was not found in the current"
+#: coqc saying it cannot open a file is an environment problem, not a broken
+#: proof, so it is ERROR rather than FAIL.
+_MISSING_FILE_MARKERS = ("can't find file", "cannot find file", "no such file")
 
 #: opam packages that are part of a Coq installation rather than a library
 #: choice, and so are already covered by the Coq version itself.
 _CORE_OPAM_PACKAGES = frozenset(
     {"coq", "coq-core", "coq-stdlib", "coqide", "coqide-server", "coq-lsp"}
 )
+
+
+def compile_failure_status(output: str) -> str:
+    """FAIL when the proof is broken, ERROR when coqc could not read a file.
+
+    coqc failing to open a file says nothing at all about the proof inside it,
+    so it belongs in the 'we could not determine' bucket rather than being
+    reported as a broken development.
+    """
+    lowered = output.lower()
+    return ERROR if any(marker in lowered for marker in _MISSING_FILE_MARKERS) else FAIL
 
 
 @dataclass(frozen=True)
@@ -158,6 +172,7 @@ class CoqAdapter(Adapter):
             return self.error(entry, target, f"target {target!r} is not a Coq identifier")
         if self.available() is None:
             return self.error(entry, target, "coqc is not installed")
+        entry = entry.resolve()
         if not entry.is_file():
             return self.error(entry, target, f"entry {entry} does not exist")
 
@@ -173,9 +188,17 @@ class CoqAdapter(Adapter):
                     f"compiling {entry.name} exceeded {self.timeout_seconds}s",
                 )
             if compiled.returncode != 0:
+                status = compile_failure_status(compiled.output)
+                unreachable = status == ERROR
                 return self._outcome(
-                    FAIL, entry, target, observed, timer,
-                    f"{entry.name} does not compile:\n{compiled.output.strip()[-2000:]}",
+                    status, entry, target, observed, timer,
+                    (
+                        f"coqc could not read a file it needs; this is an environment "
+                        f"problem, not a verdict on the proof:\n{compiled.output.strip()[-2000:]}"
+                        if unreachable
+                        else f"{entry.name} does not compile:"
+                        f"\n{compiled.output.strip()[-2000:]}"
+                    ),
                 )
 
             scratch = entry.parent / f"ZkLabCoreAudit{uuid.uuid4().hex[:10]}.v"

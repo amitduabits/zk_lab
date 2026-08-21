@@ -230,8 +230,16 @@ def _check_params(config: dict[str, Any]) -> dict[str, Any]:
                     V.PARAMS_INVALID, f"params.{key} must be a positive integer, got {value!r}"
                 )
         elif not isinstance(value, str) or not value.strip():
+            hint = ""
+            if isinstance(value, int | float):
+                # A commit SHA of all digits is valid hex and valid YAML int.
+                hint = (
+                    f". YAML read it as a {type(value).__name__}; quote it as "
+                    f'"{value}" if it is meant to be a string'
+                )
             raise Refusal(
-                V.PARAMS_INVALID, f"params.{key} must be a non-empty string, got {value!r}"
+                V.PARAMS_INVALID,
+                f"params.{key} must be a non-empty string, got {value!r}{hint}",
             )
     return params
 

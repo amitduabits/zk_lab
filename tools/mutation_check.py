@@ -180,6 +180,37 @@ MUTATIONS: tuple[Mutation, ...] = (
              "            and check[\"backend\"] not in primaries", "            and True"),
     Mutation("claims validated no longer gate the proof run", "check_proofs.py",
              "    if violations:", "    if False:"),
+    # Deliberately NOT mutated: check_proofs makes the entry path absolute twice,
+    # once by resolving args.root in main() and once by resolving the joined path
+    # in run_one_check(). Either alone is sufficient, so single-mutation testing
+    # will always report one of them as surviving. That is a property of the
+    # harness, not a hole in the gate, and the fix is not to delete one of the two
+    # -- adapters chdir to their project root before invoking an assistant, and a
+    # relative entry there resolves against the wrong directory. This was a real
+    # bug, found by an end-to-end run and not by any unit test, because every unit
+    # test used absolute tmp_path fixtures.
+    # --- adapters ---
+    Mutation("unreadable file reported as a broken proof", "backends/coq.py",
+             "    return ERROR if any(marker in lowered for marker in _MISSING_FILE_MARKERS) "
+             "else FAIL",
+             "    return FAIL"),
+    Mutation("coq trusts the exit status instead of Print Assumptions",
+             "backends/coq.py",
+             "    if sections:", "    if False:"),
+    Mutation("lean allows any axiom", "backends/lean4.py",
+             "    offending = [name for name in axioms if name not in ALLOWED_AXIOMS]",
+             "    offending = []"),
+    Mutation("lean unparseable audit treated as a pass", "backends/lean4.py",
+             "    if axioms is None:\n        return ERROR, (",
+             "    if False:\n        return ERROR, ("),
+    Mutation("easycrypt admit detection disabled", "backends/easycrypt.py",
+             "        if mentions_admit(entry.read_text(encoding=\"utf-8\", errors=\"replace\")):",
+             "        if False:"),
+    Mutation("easycrypt axiom enumeration ignores comments", "backends/easycrypt.py",
+             "    return tuple(_AXIOM_RE.findall(strip_comments(text)))",
+             "    return tuple(_AXIOM_RE.findall(text))"),
+    Mutation("easycrypt pins a toolchain with no solver set", "backends/easycrypt.py",
+             "        if not solvers:", "        if False:"),
 )
 
 

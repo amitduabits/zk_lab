@@ -514,6 +514,26 @@ def test_invalid_claims_are_refused_before_any_check_runs(lab, capsys):
     assert adapter.checked == []
 
 
+def test_the_adapter_always_receives_an_absolute_entry_path(lab, monkeypatch):
+    """Adapters change directory to their project root before invoking the
+    assistant, so a relative entry resolves against the wrong place. `--root .`
+    is an ordinary invocation and this is exactly where it used to break."""
+    monkeypatch.chdir(lab.root)
+    claims = lab.claims(theorem(id="T-001", machine_checked=[check_record(toolchain=PINNED)]))
+    adapter = FakeAdapter()
+    from zk_lab_core.check_proofs import main
+
+    main(
+        ["--root", ".", "--claims", claims.name],
+        adapters={"lean4": adapter},
+        today=TODAY,
+    )
+    assert adapter.checked, "the check must have been attempted"
+    (entry, _), = adapter.checked
+    assert Path(entry).is_absolute(), f"adapter received a relative path: {entry}"
+    assert Path(entry).is_file()
+
+
 def test_no_theorem_claims_at_all_exits_zero(lab):
     from conftest import empirical
 
@@ -523,6 +543,44 @@ def test_no_theorem_claims_at_all_exits_zero(lab):
 # ==========================================================================
 # One live check, to confirm the dispatcher and a real adapter join up
 # ==========================================================================
+
+
+@pytest.mark.toolchain
+def test_live_coq_check_with_relative_paths(tmp_path, monkeypatch):
+    """The end-to-end shape that a unit test with tmp_path absolutes cannot reach."""
+    import shutil
+
+    from test_backends import FIXTURES, require_toolchain
+    from zk_lab_core.backends.coq import CoqAdapter
+    from zk_lab_core.check_proofs import main
+
+    adapter = CoqAdapter(timeout_seconds=300)
+    require_toolchain(adapter)
+    shutil.copytree(FIXTURES / "coq", tmp_path / "proofs")
+    observed = adapter.observed_toolchain(tmp_path / "proofs" / "Good.v")
+    (tmp_path / "claims.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "claims": [
+                    theorem(
+                        id="T-001",
+                        machine_checked=[
+                            {
+                                "backend": "coq",
+                                "entry": "proofs/Good.v",
+                                "target": "plus_zero_right",
+                                "toolchain": observed,
+                                "role": "primary",
+                            }
+                        ],
+                    )
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert main(["--root", ".", "--claims", "claims.yaml"], adapters={"coq": adapter}) == 0
 
 
 @pytest.mark.toolchain

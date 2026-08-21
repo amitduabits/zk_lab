@@ -172,6 +172,17 @@ def test_blank_string_param_is_refused(key, make_config, run_experiment, git_rep
     run_experiment(make_config(params=params(**{key: "   "}))).assert_rejected(V.PARAMS_INVALID)
 
 
+def test_an_all_digit_commit_is_refused_with_a_hint_to_quote_it():
+    """A commit SHA of all digits is valid hex and also a valid YAML integer, so
+    it silently arrives as an int. Refusing is right; refusing without saying why
+    sends people hunting."""
+    from zk_lab_core.run_experiment import Refusal, _check_params
+
+    with pytest.raises(Refusal) as caught:
+        _check_params({"params": params(proof_system_commit=1111111111111111111111)})
+    assert "quote it" in str(caught.value)
+
+
 @pytest.mark.parametrize("key", ["security_level_bits", "circuit_size"])
 @pytest.mark.parametrize("bad", [0, -1, "128", 1.5, True])
 def test_non_positive_integer_param_is_refused(key, bad, make_config, run_experiment):

@@ -122,6 +122,7 @@ class Lean4Adapter(Adapter):
             return self.error(entry, target, f"target {target!r} is not a Lean identifier")
         if self.available() is None:
             return self.error(entry, target, "lake or lean is not installed")
+        entry = entry.resolve()
         if not entry.is_file():
             return self.error(entry, target, f"entry {entry} does not exist")
 

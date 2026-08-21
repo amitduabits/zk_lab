@@ -177,6 +177,28 @@ def test_coq_empty_output_is_an_error_not_a_pass():
     assert coq.parse_assumptions("") is None
 
 
+COQ_MISSING_FILE = "Error: Can't find file ./proofs/Good.v\n"
+
+
+COQ_REAL_COMPILE_ERROR = (
+    'File "./Good.v", line 3, characters 2-13:\n'
+    "Error: In environment n : nat The term \"IH\" has type ... while it is expected ...\n"
+)
+
+
+def test_coq_unreadable_file_is_an_error_not_a_failed_proof():
+    """coqc failing to open a file says nothing about the proof inside it."""
+    from zk_lab_core.backends import coq
+
+    assert coq.compile_failure_status(COQ_MISSING_FILE) == ERROR
+
+
+def test_coq_genuine_compile_error_is_a_fail():
+    from zk_lab_core.backends import coq
+
+    assert coq.compile_failure_status(COQ_REAL_COMPILE_ERROR) == FAIL
+
+
 def test_coq_version_parsed():
     from zk_lab_core.backends import coq
 
@@ -297,9 +319,13 @@ def test_easycrypt_finds_axiom_declarations():
 
 
 def test_easycrypt_ignores_the_word_axiom_inside_comments():
+    """The commented axiom sits at the start of its own line on purpose: a
+    single-line `(* axiom x. *)` would not match the declaration pattern anyway,
+    so a test using one would pass whether or not comments are stripped."""
     from zk_lab_core.backends import easycrypt
 
-    assert easycrypt.parse_axiom_declarations("(* axiom sneaky : true. *)\n") == ()
+    commented = "(*\naxiom sneaky : true.\n*)\naxiom real_one : true.\n"
+    assert easycrypt.parse_axiom_declarations(commented) == ("real_one",)
 
 
 def test_easycrypt_finds_local_requires_only():
@@ -333,6 +359,90 @@ def test_easycrypt_unrecognised_config_yields_no_solvers():
     assert easycrypt.parse_solvers("something entirely different\n") == ()
 
 
+# --------------------------------------------------------------------------
+# EasyCrypt adapter seams, exercised without the toolchain.
+#
+# The fixture tests below skip wherever EasyCrypt is not installed, which left
+# three of this adapter's rules ungated everywhere except CI. These drive the
+# adapter itself with its subprocess calls stubbed, so the rules are checked
+# even on a machine that has never seen EasyCrypt.
+# --------------------------------------------------------------------------
+
+
+class StubEasyCrypt:
+    """Builds an EasyCryptAdapter whose shell-outs are dictated by the test."""
+
+    def __new__(cls, config_output: str, compile_result):
+        from zk_lab_core.backends.base import CommandResult
+        from zk_lab_core.backends.easycrypt import EasyCryptAdapter
+
+        class _Stub(EasyCryptAdapter):
+            def which(self, program: str) -> str:
+                return f"/usr/bin/{program}"
+
+            def run(self, command, cwd=None, timeout=None):
+                if "config" in command:
+                    return CommandResult(0, config_output, "", False)
+                if "--version" in command:
+                    return CommandResult(0, "EasyCrypt 2024.09", "", False)
+                return compile_result
+
+        return _Stub()
+
+
+def test_easycrypt_adapter_fails_on_admit_even_when_compilation_succeeds(tmp_path: Path):
+    """EasyCrypt happily compiles a file whose proof is admitted, so the exit
+    status cannot be the authority here any more than it is for Coq."""
+    from zk_lab_core.backends.base import CommandResult
+
+    entry = tmp_path / "admitted.ec"
+    entry.write_text("require import AllCore.\n\nlemma bad : true.\nproof. admit. qed.\n", "utf-8")
+    adapter = StubEasyCrypt(EC_CONFIG, CommandResult(0, "", "", False))
+    outcome = adapter.check(entry, "bad")
+    assert outcome.status == FAIL, outcome.reason
+    assert "admit" in outcome.reason
+
+
+def test_easycrypt_adapter_passes_a_clean_file_and_reports_axioms_in_scope(tmp_path: Path):
+    from zk_lab_core.backends.base import CommandResult
+
+    entry = tmp_path / "good.ec"
+    entry.write_text(
+        "require import AllCore.\n\naxiom dlog_hard : true.\n\nlemma ok : true.\n"
+        "proof. trivial. qed.\n",
+        "utf-8",
+    )
+    adapter = StubEasyCrypt(EC_CONFIG, CommandResult(0, "", "", False))
+    outcome = adapter.check(entry, "ok")
+    assert outcome.status == PASS, outcome.reason
+    assert outcome.axioms == ("dlog_hard",)
+    assert outcome.evidence["axiom_scope"]
+    assert "not the solvers that discharged" in outcome.evidence["solvers_caveat"]
+
+
+def test_easycrypt_refuses_to_pin_a_toolchain_with_no_solver_set(tmp_path: Path):
+    """An EasyCrypt result is trust-relative to its solvers. A pin that omits
+    them would let a check pass while forgetting what it trusted, so the adapter
+    reports no toolchain at all and the dispatcher turns that into ERROR."""
+    from zk_lab_core.backends.base import CommandResult
+
+    entry = tmp_path / "good.ec"
+    entry.write_text("lemma ok : true.\n", "utf-8")
+    adapter = StubEasyCrypt("no provers listed here\n", CommandResult(0, "", "", False))
+    assert adapter.observed_toolchain(entry) is None
+
+
+def test_easycrypt_compile_failure_is_a_fail(tmp_path: Path):
+    from zk_lab_core.backends.base import CommandResult
+
+    entry = tmp_path / "broken.ec"
+    entry.write_text("lemma nope : false.\nproof. trivial. qed.\n", "utf-8")
+    adapter = StubEasyCrypt(EC_CONFIG, CommandResult(1, "cannot prove goal", "", False))
+    outcome = adapter.check(entry, "nope")
+    assert outcome.status == FAIL
+    assert "SMT" in outcome.reason or "compile failed" in outcome.reason
+
+
 # ==========================================================================
 # Fixture pairs. These are the tests that establish an adapter works.
 # ==========================================================================
@@ -353,6 +463,18 @@ def test_coq_fixture_pair(fixture_project):
     bad = adapter.check(project / "Admitted.v", "plus_zero_right_admitted")
     assert bad.status == FAIL, bad.reason
     assert "plus_zero_right_admitted" in bad.axioms
+
+
+@pytest.mark.toolchain
+def test_coq_accepts_a_relative_entry_path(fixture_project, monkeypatch):
+    from zk_lab_core.backends.coq import CoqAdapter
+
+    adapter = CoqAdapter(timeout_seconds=300)
+    require_toolchain(adapter)
+    project = fixture_project("coq")
+    monkeypatch.chdir(project.parent)
+    outcome = adapter.check(Path("coq") / "Good.v", "plus_zero_right")
+    assert outcome.status == PASS, outcome.reason
 
 
 @pytest.mark.toolchain

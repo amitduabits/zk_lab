@@ -220,9 +220,12 @@ def run_one_check(
     record: Any, claim: TheoremClaim, root: Path, adapters: dict[str, Adapter]
 ) -> dict[str, Any]:
     """One check record, start to finish. Never raises."""
-    entry = Path(record.entry)
-    if not entry.is_absolute():
-        entry = root / entry
+    # Absolute, always. The adapters change directory to their project root
+    # before invoking the assistant, so a relative entry silently resolves
+    # against the wrong directory. `--root .` is an ordinary invocation and this
+    # is where it used to break.
+    declared = Path(record.entry)
+    entry = (declared if declared.is_absolute() else root / declared).resolve()
     result: dict[str, Any] = {
         "backend": record.backend,
         "entry": record.entry,
@@ -346,6 +349,7 @@ def main(
     today: date | None = None,
 ) -> int:
     args = _parser().parse_args(argv)
+    args.root = args.root.resolve()
     today = today or datetime.now(UTC).date()
 
     if args.backend is not None and os.environ.get("CI"):

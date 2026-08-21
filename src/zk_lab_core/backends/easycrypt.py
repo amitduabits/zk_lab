@@ -170,6 +170,7 @@ class EasyCryptAdapter(Adapter):
             return self.error(entry, target, f"target {target!r} is not an EasyCrypt identifier")
         if self.available() is None:
             return self.error(entry, target, "easycrypt is not installed")
+        entry = entry.resolve()
         if not entry.is_file():
             return self.error(entry, target, f"entry {entry} does not exist")
 
