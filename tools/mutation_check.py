@@ -316,6 +316,41 @@ MUTATIONS: tuple[Mutation, ...] = (
              "--check-installed-easycrypt-commit\n",
              tests_override="tests/test_toolchains_file.py",
              path=".github/workflows/gate.yml"),
+    # --- the Lean commit, recorded since 001 and read since 002-FINISH-9 ---
+    Mutation("lean commit never checked", "toolchains.py",
+             "    if args.check_lean_commit:", "    if False:"),
+    Mutation("lean commit shape check disabled", "toolchains.py",
+             "        if not isinstance(value, str) or not LEAN_COMMIT.match(value):",
+             "        if False:"),
+    Mutation("a different lean build under the same toolchain name ignored", "toolchains.py",
+             "    if not problems and observed != expected:\n"
+             "        problems.append(\n"
+             '            f"lean reports commit {observed}',
+             "    if False:\n"
+             "        problems.append(\n"
+             '            f"lean reports commit {observed}'),
+    # The shim exits 0 when it fails, so an empty read has to survive to the
+    # checker rather than being swallowed where it is produced.
+    Mutation("lean version never actually read", "toolchains.py",
+             '    return match.group(1) if match else ""', '    return "8f9843a4a5fe"'),
+    Mutation("recorded lean abbreviation no longer abbreviates the recorded sha",
+             "toolchains.yaml",
+             'lean_commit_full: "8f9843a4a5fe1b0c2f24c74097f296e2818771ee"',
+             'lean_commit_full: "0000000000000000000000000000000000000000"',
+             tests_override="tests/test_toolchains_file.py", path="toolchains.yaml"),
+    Mutation("lean commit check removed from the workflow", "gate.yml",
+             "          python -m zk_lab_core.toolchains --check-lean-commit\n", "",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    Mutation("lean commit check allowed to fail the step harmlessly", "gate.yml",
+             "python -m zk_lab_core.toolchains --check-lean-commit",
+             "python -m zk_lab_core.toolchains --check-lean-commit || true",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    Mutation("elan version no longer recorded", "gate.yml",
+             "          elan --version\n", "",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
     # --- CAVEATS.md, and the requirement it puts on paper repositories ---
     Mutation("caveats link removed from the README", "README.md",
              "**[CAVEATS.md](CAVEATS.md) is part of the gate.**", "",

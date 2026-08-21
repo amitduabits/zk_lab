@@ -46,6 +46,19 @@ import yaml
 #: they collide, and an abbreviated expectation would simply never match.
 FULL_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 
+#: What `lean --version` prints: `commit 8f9843a4a5fe`, twelve characters. It is
+#: an abbreviation, which is all the binary offers, and abbreviations collide in
+#: principle -- so toolchains.yaml also records the full sha it abbreviates and a
+#: test holds the two together.
+LEAN_COMMIT = re.compile(r"\A[0-9a-f]{12}\Z")
+
+#: elan's shims exit 0 when they fail and print `no default toolchain
+#: configured`, so nothing here may read an exit status. The commit is extracted
+#: by pattern, and anything that is not a commit becomes the empty string, which
+#: the shape rule refuses.
+LEAN_VERSION_COMMAND: tuple[str, ...] = ("lean", "--version")
+_LEAN_COMMIT_RE = re.compile(r"\bcommit ([0-9a-f]{7,40})\b")
+
 #: The opam switch gate.yml creates. `opam show` without a switch answers about
 #: whichever switch happens to be current, which in a fresh workflow step is not
 #: necessarily this one. A test holds this name and the workflow's together.
@@ -131,6 +144,35 @@ def easycrypt_commit_problems(
     return problems
 
 
+def lean_commit_problems(observed: object, expected: object) -> list[str]:
+    """Everything wrong with the Lean commit binding, or an empty list.
+
+    Deliberately separate from easycrypt_commit_problems rather than sharing a
+    generic helper: the shapes differ (twelve characters against forty), the
+    causes differ, and a mismatch message that named the wrong cause would send
+    the reader to the wrong place. One rule over both sides, on the same
+    reasoning as its EasyCrypt counterpart.
+    """
+    problems: list[str] = []
+    for label, value in (
+        ("toolchains.yaml records lean4 lean_commit", expected),
+        ("lean --version reported", observed),
+    ):
+        if not isinstance(value, str) or not LEAN_COMMIT.match(value):
+            problems.append(
+                f"{label} {value!r}, which is not the twelve-character lowercase commit "
+                "`lean --version` prints; comparing two of those checks nothing. An empty "
+                "one usually means elan's shim failed and exited 0 anyway"
+            )
+    if not problems and observed != expected:
+        problems.append(
+            f"lean reports commit {observed}, but toolchains.yaml records {expected}. "
+            f"elan installed a different build under the same toolchain name. Re-exercise "
+            "the fixtures and update lean_commit; do not widen the pin."
+        )
+    return problems
+
+
 def _run_opam(command: Sequence[str]) -> str:
     """stdout only. opam writes warnings to stderr and they are not the answer."""
     return subprocess.run(list(command), capture_output=True, text=True, check=False).stdout
@@ -144,6 +186,17 @@ def installed_easycrypt_commit(run: Callable[[Sequence[str]], str] = _run_opam) 
     "nothing wrong". It travels into easycrypt_commit_problems, which refuses it.
     """
     return run(OPAM_SHOW_SOURCE_HASH).strip()
+
+
+def observed_lean_commit(run: Callable[[Sequence[str]], str] = _run_opam) -> str:
+    """The commit `lean --version` names, or an empty string.
+
+    Empty is returned rather than raised for the same reason opam's empty answer
+    is: "the shim printed something that is not a version" has to reach the
+    checker, which refuses it, instead of being swallowed here.
+    """
+    match = _LEAN_COMMIT_RE.search(run(LEAN_VERSION_COMMAND))
+    return match.group(1) if match else ""
 
 
 def main(
@@ -163,6 +216,11 @@ def main(
         "--check-installed-easycrypt-commit",
         action="store_true",
         help="ask opam which commit the installed easycrypt was built from",
+    )
+    mode.add_argument(
+        "--check-lean-commit",
+        action="store_true",
+        help="ask `lean --version` which build elan installed",
     )
     mode.add_argument(
         "--print-easycrypt-pin",
@@ -200,12 +258,17 @@ def main(
     if args.check_installed_easycrypt_commit:
         observed = installed_easycrypt_commit(run)
         problems += easycrypt_commit_problems(observed, recorded, origin=INSTALLED)
+    if args.check_lean_commit:
+        observed = observed_lean_commit(run)
+        problems += lean_commit_problems(observed, pins.get("lean4", {}).get("lean_commit"))
 
     for problem in problems:
         print(f"::error::{problem}")
     if problems:
         return EXIT_PROBLEMS
-    if not args.print_easycrypt_pin:
+    if args.check_lean_commit:
+        print(f"lean4 {pins['lean4']['expect_version']} = {observed} -- from lean --version")
+    elif not args.print_easycrypt_pin:
         print(f"easycrypt {easycrypt['rev']} = {observed} -- from {_ORIGIN_SOURCE[origin]}")
     return EXIT_OK
 

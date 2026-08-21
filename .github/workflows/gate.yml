@@ -251,6 +251,29 @@ jobs:
           set -euo pipefail
           python -m zk_lab_core.toolchains --check-installed-easycrypt-commit
 
+      # Two things, and only one of them is a check.
+      #
+      # `elan --version` is recorded, not asserted. elan does not decide which
+      # Lean gets installed -- the toolchain name does, and elan fetches a
+      # release tarball keyed by version rather than resolving a git ref -- so
+      # asserting it would red a correct run on the next elan release. What it is
+      # good for is attribution: toolchains.yaml records
+      # shim_exits_zero_on_failure against elan 4.2.3, and a log that does not
+      # say which elan ran turns a version difference into an argument. Same fix
+      # as `git --version` before the clone.
+      #
+      # lean_commit IS a check, and until 002-FINISH-9 was written down and never
+      # read. It goes through the package rather than a shell comparison for two
+      # reasons: the harness can switch a function off, and elan's shims exit 0
+      # when they fail -- `no default toolchain configured` contains no commit, so
+      # reading the text rather than the exit status fails closed.
+      - name: Record elan, and verify Lean is the commit toolchains.yaml records
+        shell: bash
+        run: |
+          set -euo pipefail
+          elan --version
+          python -m zk_lab_core.toolchains --check-lean-commit
+
       # Provisioning "succeeding" while leaving the wrong version behind is the
       # failure mode this step exists for. Nothing after it runs unless all
       # three assistants are present AND are the versions toolchains.yaml names.

@@ -185,6 +185,21 @@ def _at(workflow_text: str, needle: str) -> int:
     return at
 
 
+def _run_line(workflow_text: str, command: str) -> int:
+    """Index of the line that *runs* `command`, not a comment that mentions it.
+
+    Anchored on the exact indentation of a `run:` block body. A plain substring
+    search is satisfied by the comment explaining the command, which is how the
+    mutation deleting `elan --version` first survived: the rule was "this string
+    appears somewhere", and the explanation kept it appearing.
+    """
+    at = workflow_text.find(f"\n          {command}\n")
+    assert at != -1, (
+        f"gate.yml does not run `{command}`; a comment mentioning it is not running it"
+    )
+    return at
+
+
 CHECKER = "python -m zk_lab_core.toolchains --check-easycrypt-commit"
 
 
@@ -300,7 +315,7 @@ def test_the_git_version_is_recorded_before_the_clone(workflow_text):
     property of the git version: 2.55.0 does, 2.43.0 does not, same resolved
     commit either way, both measured. A log that does not say which git ran turns
     a version difference into an argument about whose machine is right."""
-    printed = _at(workflow_text, "git --version")
+    printed = _run_line(workflow_text, "git --version")
     cloned = _at(workflow_text, 'git clone --depth 1 --branch "${EC_REV}"')
     assert printed < cloned, (
         f"the git version is recorded after the clone it explains "
@@ -507,6 +522,131 @@ def test_the_cli_refuses_to_run_with_no_mode():
     with pytest.raises(SystemExit) as exit_info:
         toolchains_main(["--toolchains", str(TOOLCHAINS)])
     assert exit_info.value.code != 0
+
+
+# --------------------------------------------------------------------------
+# Lean: the commit was recorded and never read until 002-FINISH-9
+# --------------------------------------------------------------------------
+
+LEAN_CHECKER = "python -m zk_lab_core.toolchains --check-lean-commit"
+
+
+def test_the_recorded_lean_commit_abbreviates_the_recorded_full_sha(pins):
+    """`lean --version` prints twelve characters and elan offers no more, so the
+    full sha was looked up once upstream and written down beside it. This holds
+    the two together: an abbreviation that does not abbreviate the value next to
+    it means one of them was edited without the other."""
+    short = pins["lean4"]["lean_commit"]
+    full = pins["lean4"]["lean_commit_full"]
+    assert re.fullmatch(r"[0-9a-f]{40}", full), f"lean_commit_full is not a full sha: {full!r}"
+    assert re.fullmatch(r"[0-9a-f]{12}", short), f"lean_commit is not twelve hex: {short!r}"
+    assert full.startswith(short), (
+        f"lean_commit {short!r} does not abbreviate lean_commit_full {full!r}"
+    )
+
+
+def test_gate_verifies_the_lean_commit(workflow_text):
+    """It was decoration by this file's own standard until the workflow read it."""
+    assert LEAN_CHECKER in workflow_text, (
+        "lean_commit is recorded and nothing consumes it, which is the definition "
+        "test_every_pinned_version_reaches_the_installer holds the rest of this file to"
+    )
+
+
+def test_a_wrong_lean_commit_fails_the_job(workflow_text):
+    line = _invocation(workflow_text, LEAN_CHECKER)
+    for swallow in ("|| true", "|| :", "continue-on-error", "&& true"):
+        assert swallow not in line, f"the lean-commit check cannot fail the step: {line.strip()}"
+    step = workflow_text[: _at(workflow_text, LEAN_CHECKER)].rsplit("shell: bash", 1)[1]
+    assert "set -euo pipefail" in step, "the step does not abort on a failing command"
+
+
+def test_the_elan_version_is_recorded_on_every_proofs_run(workflow_text):
+    """Recorded, not asserted: elan's version does not decide which Lean is
+    installed, so asserting it would red a correct run on the next elan release.
+    It is the version `shim_exits_zero_on_failure` was observed on, and a log
+    that does not name it turns the next disagreement into an argument."""
+    assert _run_line(workflow_text, "elan --version") > 0, (
+        "nothing records which elan installed the toolchain, so the shim "
+        "observation in toolchains.yaml is attributable to no version"
+    )
+
+
+def test_the_lean_check_never_reads_an_exit_status(workflow_text):
+    """elan's shims exit 0 when they fail. A shell comparison on `lean --version`
+    would be reading a status that proves nothing, which is why the comparison
+    lives in the package and this asserts the shell one is absent."""
+    assert 'lean --version" ]' not in workflow_text
+    assert "LEAN_COMMIT" not in workflow_text, (
+        "an env copy of the pin can drift from toolchains.yaml; the checker reads the file"
+    )
+
+
+# --------------------------------------------------------------------------
+# The Lean commit check itself
+# --------------------------------------------------------------------------
+
+LEAN_SHORT = "8f9843a4a5fe"
+LEAN_SAMPLE = (
+    "Lean (version 4.9.0, x86_64-unknown-linux-gnu, commit 8f9843a4a5fe, Release)\n"
+)
+#: What the shim prints instead, and it exits 0 while doing it.
+ELAN_SHIM_FAILURE = "error: no default toolchain configured\n"
+
+
+def _lean_says(answer: str):
+    def run(command):
+        assert command[0] == "lean", command
+        return answer
+
+    return run
+
+
+def test_the_lean_commit_is_read_from_the_version_string():
+    from zk_lab_core.toolchains import observed_lean_commit
+
+    assert observed_lean_commit(_lean_says(LEAN_SAMPLE)) == LEAN_SHORT
+
+
+def test_an_elan_shim_failure_yields_an_empty_commit_not_an_exception():
+    """The shim exits 0, so nothing upstream of here notices. The empty string
+    has to reach the checker, which refuses it."""
+    from zk_lab_core.toolchains import observed_lean_commit
+
+    assert observed_lean_commit(_lean_says(ELAN_SHIM_FAILURE)) == ""
+
+
+def test_the_lean_check_passes_on_the_recorded_commit(capsys):
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-lean-commit"], run=_lean_says(LEAN_SAMPLE)
+    )
+    assert code == 0
+    assert "::error::" not in capsys.readouterr().out
+
+
+def test_a_different_lean_build_under_the_same_toolchain_name_fails(capsys):
+    other = LEAN_SAMPLE.replace(LEAN_SHORT, "b" * 12)
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-lean-commit"], run=_lean_says(other)
+    )
+    assert code != 0
+    assert "elan installed a different build" in capsys.readouterr().out
+
+
+def test_an_elan_shim_failure_fails_the_lean_check(capsys):
+    code = toolchains_main(
+        ["--toolchains", str(TOOLCHAINS), "--check-lean-commit"],
+        run=_lean_says(ELAN_SHIM_FAILURE),
+    )
+    assert code != 0
+    assert "elan's shim failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("recorded", ["", None, "8f9843a4a5f", "8F9843A4A5FE", LEAN_SHORT * 2])
+def test_an_unusable_recorded_lean_commit_is_a_problem(recorded):
+    from zk_lab_core.toolchains import lean_commit_problems
+
+    assert lean_commit_problems(LEAN_SHORT, recorded)
 
 
 # --------------------------------------------------------------------------

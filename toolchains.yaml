@@ -20,20 +20,39 @@
 lean4:
   provisioning: pinned
   installer: elan
+  # Not a pin, and deliberately not asserted. elan does not decide which Lean
+  # gets installed -- the toolchain name does, and elan fetches a release tarball
+  # keyed by version: observed in the cold run as
+  # https://releases.lean-lang.org/lean4/v4.9.0/lean-4.9.0-linux.tar.zst
+  # rather than any git resolution. Asserting elan's own version would red a
+  # correct run on the next elan release, for no gain.
+  #
+  # What this value is, is the version an observation was made on:
+  # shim_exits_zero_on_failure below was seen on elan 4.2.3 and the adapter is
+  # built on it. gate.yml prints `elan --version` on every proofs run so that
+  # observation stays attributable to a version -- the same fix 002-FINISH-8a
+  # made for the git `is not a commit!` warning.
   elan_version: "4.2.3"
   toolchain: "leanprover/lean4:v4.9.0"
   expect_version: "4.9.0"
+  # Asserted since 002-FINISH-9. `lean --version` prints it and gate.yml compares
+  # it on every proofs run, through the package rather than a shell test, because
+  # elan's shims exit 0 when they fail: the check reads the text and never the
+  # exit status. Twelve characters, because twelve is what the binary offers.
   lean_commit: "8f9843a4a5fe"
-  # Known gap, deferred to 002-FINISH-9, recorded so it is not rediscovered.
-  # `lean_commit` and `elan_version` are written down and nothing reads them:
-  # gate.yml consumes LEAN_TOOLCHAIN and asserts expect_version, and neither of
-  # these two reaches the installer or any assertion. By the standard
-  # test_every_pinned_version_reaches_the_installer applies to the rest of this
-  # file, they are decoration. `lean --version` prints the commit, so it is
-  # assertable; elan's version is not currently pinned to its installer at all.
-  # Both are lower exposure than the EasyCrypt tag was, because elan resolves
-  # v4.9.0 to an immutable release artifact rather than to a mutable ref, which
-  # is why they wait until 002 is closed rather than being fixed here.
+  # What those twelve abbreviate, looked up once with
+  # `git ls-remote https://github.com/leanprover/lean4.git refs/tags/v4.9.0`.
+  # That answered with no `^{}` line, so v4.9.0 is a lightweight tag and the ref
+  # is the commit -- unlike EasyCrypt's r2026.07, which is annotated and peels.
+  # Recorded because an abbreviation nobody has resolved is a value nobody has
+  # checked, and so a reader can resolve it without the network. Nothing compares
+  # this against the binary; the binary never prints forty characters. A test
+  # holds it and lean_commit together.
+  lean_commit_full: "8f9843a4a5fe1b0c2f24c74097f296e2818771ee"
+  # v4.9.0 being a mutable ref does not carry the consequence it carries for
+  # EasyCrypt: elan installs the tarball above, not a git checkout, so `git tag
+  # -f` on v4.9.0 would not change what CI installs. It would only invalidate the
+  # line above, which is why that line says where it came from.
   # Written out as null rather than omitted, on the same principle as a
   # theorem's machine_checked list: an absent key is invisible in review.
   #
