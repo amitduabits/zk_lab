@@ -4,6 +4,10 @@ The shared substrate for the group's ZK research output. This repository holds
 the experiment runner, the claim schema, all verifiers, the CI workflow, and the
 skill protocols. It holds nothing else.
 
+**[CAVEATS.md](CAVEATS.md) is part of the gate.** It records what a green run
+does *not* establish, and two live holes that a paper repository has to close.
+A badge read without it says more than the gate does.
+
 ## The core / corpus / paper split
 
 **core** — this repository. Mechanism, not content. The experiment runner, the
@@ -161,6 +165,23 @@ No claim files found. Expected in core, which holds no claims.
 ```
 
 and exited zero, which is right for core and would be a lie anywhere else.
+
+### And `if-no-files-found: error` on the report upload
+
+The same requirement, in the step that uploads `proofs_report.json`. That step
+runs `if: always()` because the report is most worth having on a red run, and
+core sets `if-no-files-found: ignore` because core produces no report and should
+not fail for its absence. Together, in a paper repository, those two settings
+cancel: `check_proofs` returns before writing the report in three places -- a
+`--backend` narrowing refused under CI, an unknown backend, and claims that do
+not validate -- and in exactly those failures the artifact explaining why is
+absent without a word in the log.
+
+`ZK_REQUIRE_CLAIMS=1` should already make a *green* run unable to leave the
+report missing. That is an inference about a code path; `error` is a command that
+exits non-zero. Set both. This is the second requirement on the paper template in
+instruction 004, and `gate.yml` carries it at the step so a repository that
+copies the workflow copies the warning.
 
 ### Cross-checking
 

@@ -332,6 +332,16 @@ jobs:
           fi
           zk-check-proofs --root . --claims "${files[@]}" --report proofs_report.json
 
+      # `if: always()` is here because the report is most worth having when the
+      # job went red. `if-no-files-found: ignore` cancels that out, and is
+      # nonetheless correct for core: core holds no claims, check_proofs writes
+      # no report, and failing on its absence would fail every run.
+      #
+      # A PAPER REPOSITORY MUST SET `if-no-files-found: error`, alongside
+      # ZK_REQUIRE_CLAIMS=1. check_proofs returns before writing the report in
+      # three places -- --backend refused under CI, an unknown backend, and
+      # claims that do not validate -- and in exactly those failures the artifact
+      # that would say why is absent, silently. See CAVEATS.md section 2.
       - name: Upload proofs_report.json
         if: always()
         uses: actions/upload-artifact@v4
