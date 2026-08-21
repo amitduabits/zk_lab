@@ -75,7 +75,10 @@ Both families carry these.
 
 `analysis_ref`, `proof_path`, `machine_checked` and `extractor_path` are
 resolved relative to the validator's `--root` (default: the current directory)
-and must exist when non-null. A path that does not exist is `missing-path`.
+and must exist **as a file** when non-null. A path that does not exist, or that
+names a directory, is `missing-path`. Directories are rejected on purpose: a
+reference to a directory says the artifact is somewhere inside it, which is not
+a thing a checker can confirm.
 
 ## Worked examples
 
