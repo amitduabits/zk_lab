@@ -210,6 +210,11 @@ jobs:
           # this run is "Verify the installed EasyCrypt was built from that
           # commit", below.
           python -m zk_lab_core.toolchains --print-easycrypt-pin
+          # Whether the next line warns `is not a commit!` about the annotated
+          # tag depends on the git version -- 2.55.0 does, 2.43.0 does not, same
+          # resolved commit either way. Recording the version keeps that from
+          # being rediscovered as a mystery. See toolchains.yaml.
+          git --version
           rm -rf "$RUNNER_TEMP/easycrypt"
           git clone --depth 1 --branch "${EC_REV}" "${EC_GIT}" "$RUNNER_TEMP/easycrypt"
           ec_commit=$(git -C "$RUNNER_TEMP/easycrypt" rev-parse HEAD)

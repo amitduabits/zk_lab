@@ -295,6 +295,40 @@ def test_a_wrong_installed_commit_fails_the_job(workflow_text):
     assert "set -euo pipefail" in step, "the step does not abort on a failing command"
 
 
+def test_the_git_version_is_recorded_before_the_clone(workflow_text):
+    """Whether the clone warns `is not a commit!` about the annotated tag is a
+    property of the git version: 2.55.0 does, 2.43.0 does not, same resolved
+    commit either way, both measured. A log that does not say which git ran turns
+    a version difference into an argument about whose machine is right."""
+    printed = _at(workflow_text, "git --version")
+    cloned = _at(workflow_text, 'git clone --depth 1 --branch "${EC_REV}"')
+    assert printed < cloned, (
+        f"the git version is recorded after the clone it explains "
+        f"(print={printed} clone={cloned})"
+    )
+
+
+def test_both_git_versions_stay_recorded(pins):
+    """This checks that the two version numbers are still in the file, not that
+    either behaves as described -- CI runs one git and cannot compare. It exists
+    because the failure mode is editorial: a later reader who sees only one
+    behaviour resolves the note to their own machine's answer and the
+    disagreement stops being recorded at all."""
+    raw = TOOLCHAINS.read_text(encoding="utf-8")
+    for version in ("2.55.0", "2.43.0"):
+        # The labelled block, not any mention: both versions are also named in
+        # the sentence explaining the builtin/clone.c difference, so a substring
+        # search passes with the measurement itself deleted. That is not
+        # hypothetical -- it is how the first version of this test failed to
+        # catch its own mutation.
+        assert f"#   git {version}\n" in raw, (
+            f"the measured output for git {version} is gone from toolchains.yaml. "
+            "Both were measured and both are correct for their git; keep the block "
+            "or re-measure, do not resolve it to one machine's answer"
+        )
+    assert "is not a commit!" in raw
+
+
 def test_the_pin_is_printed_before_the_clone(workflow_text):
     """A deleted or renamed tag kills `git clone --branch` with exit 128 before
     any checker runs -- measured: `fatal: Remote branch <rev> not found in

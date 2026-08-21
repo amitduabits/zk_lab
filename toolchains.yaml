@@ -69,15 +69,30 @@ easycrypt:
   #
   # r2026.07 is annotated. `git ls-remote` reports the tag object as
   # 5f617204a6d36c3b8396a5ff39884bac6037c7a5 and the commit it peels to,
-  # refs/tags/r2026.07^{}, as the sha below. The clone checks out the peeled
-  # commit and says so: `Note: switching to 'ad94f3f...'`.
+  # refs/tags/r2026.07^{}, as the sha below.
   #
-  # An earlier draft of this comment said the annotation "is why the clone prints
-  # `is not a commit!`". Not reproduced: on git 2.43.0, Ubuntu 24.04, the same
-  # `git clone --depth 1 --branch r2026.07` prints no such warning, stderr
-  # captured separately, twice. A warning in one runner's log is not a property
-  # of the command, and this file does not carry sentences that were not
-  # measured. If a runner does print it, quote it with the git version.
+  # Whether the clone announces that peel depends on the git version. Both
+  # measured here, same command, stderr captured separately:
+  #
+  #   git 2.55.0
+  #     warning: refs/tags/r2026.07 5f617204a6d36c3b8396a5ff39884bac6037c7a5 is not a commit!
+  #     Note: switching to 'ad94f3fcbec39332c5c531f91ad64f8d4c7365fb'.
+  #   git 2.43.0
+  #     Note: switching to 'ad94f3fcbec39332c5c531f91ad64f8d4c7365fb'.
+  #
+  # One call in builtin/clone.c accounts for it, on the branch commented
+  # `--branch specifies a non-branch (i.e. tags), detach HEAD`: 2.43.0 calls
+  # lookup_commit_reference, 2.55.0 calls lookup_commit_or_die, and only the
+  # latter warns when the oid it is handed is not itself a commit.
+  # lookup_commit_or_die is identical in both. So the warning announces the peel
+  # and is not a different outcome: both versions checked out the same commit,
+  # verified, and both left HEAD detached there.
+  #
+  # Recorded with its versions attached rather than resolved to one machine's
+  # answer -- both answers are correct for their git, and a reader who sees the
+  # warning and a reader who does not both need to know that. gate.yml prints
+  # `git --version` immediately before the clone so any future disagreement is
+  # attributable to a version rather than argued about.
   #
   # gate.yml checks this two ways, because they answer different questions.
   # `git rev-parse HEAD` in the checkout asks upstream whether the tag still

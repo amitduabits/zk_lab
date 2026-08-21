@@ -321,6 +321,17 @@ MUTATIONS: tuple[Mutation, ...] = (
              "",
              tests_override="tests/test_toolchains_file.py",
              path=".github/workflows/gate.yml"),
+    Mutation("git version no longer recorded before the clone", "gate.yml",
+             "          git --version\n", "",
+             tests_override="tests/test_toolchains_file.py",
+             path=".github/workflows/gate.yml"),
+    # Resolving a measured version-dependent behaviour to one machine's answer.
+    Mutation("one git version dropped from the record", "toolchains.yaml",
+             "  #   git 2.43.0\n"
+             "  #     Note: switching to 'ad94f3fcbec39332c5c531f91ad64f8d4c7365fb'.\n",
+             "",
+             tests_override="tests/test_toolchains_file.py",
+             path="toolchains.yaml"),
 )
 
 
